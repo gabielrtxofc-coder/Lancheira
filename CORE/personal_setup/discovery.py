@@ -1,0 +1,313 @@
+"""Capability discovery and resource selection.
+
+Two separate phases, both metadata-only:
+
+1. **Discovery** — score every registered component against the task
+   requirements and return *candidates* with explanations.  Nothing is loaded.
+2. **Selection** — filter the candidates by permissions and explicit request
+   constraints, and annotate them with a priority.  Still nothing is loaded.
+
+The runtime measures how much time this takes and how many components were
+considered vs. shortlisted.  The discovery output must never contain
+instruction text.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, Iterable
+
+from .permissions import PermissionSet
+from .registry import CapabilityRegistry, FilterSpec, compact_view
+from .task import TaskSpec
+
+WEIGHTS = {
+    "capability": 4.0,
+    "category": 3.0,
+    "keyword": 1.5,
+    "tag": 1.0,
+    "name": 1.0,
+}
+
+
+@dataclass
+class Candidate:
+    id: str
+    type: str
+    category: str
+    score: float
+    reasons: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "type": self.type,
+            "category": self.category,
+            "score": round(self.score, 3),
+            "reasons": self.reasons,
+            "metadata": self.metadata,
+        }
+
+
+@dataclass
+class DiscoveryResult:
+    task: TaskSpec
+    candidates: list[Candidate]
+    considered: int
+    excluded: list[dict[str, Any]]
+    elapsed_ms: float
+    truncated: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task": self.task.to_dict(),
+            "candidates": [c.to_dict() for c in self.candidates],
+            "considered": self.considered,
+            "ignored": max(0, self.considered - len(self.candidates)),
+            "excluded": self.excluded,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+            "truncated": self.truncated,
+        }
+
+
+@dataclass
+class SelectionResult:
+    selected: list[dict[str, Any]]
+    rejected: list[dict[str, Any]]
+    elapsed_ms: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "selected": self.selected,
+            "rejected": self.rejected,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def discover(
+    registry: CapabilityRegistry,
+    task: TaskSpec,
+    *,
+    limit: int = 25,
+    min_score: float = 1.0,
+    types: Iterable[str] | None = None,
+    category: str | None = None,
+) -> DiscoveryResult:
+    start = time.perf_counter()
+    considered = 0
+    excluded: list[dict[str, Any]] = []
+    candidates: list[Candidate] = []
+    allowed_types = set(types) if types else None
+
+    for comp in registry.all():
+        considered += 1
+        if comp.get("status") == "disabled":
+            excluded.append({"id": comp["id"], "reason": "status_disabled"})
+            continue
+        if allowed_types and comp["type"] not in allowed_types:
+            continue
+        if category and comp["category"] != category:
+            continue
+        score, reasons = score_component(comp, task)
+        if score < min_score:
+            continue
+        candidates.append(
+            Candidate(
+                id=comp["id"],
+                type=comp["type"],
+                category=comp["category"],
+                score=score,
+                reasons=reasons,
+                metadata=compact_view(comp),
+            )
+        )
+    candidates.sort(key=lambda c: (-c.score, c.type, c.id))
+    truncated = len(candidates) > limit
+    if truncated:
+        excluded.extend(
+            {"id": c.id, "reason": "cutoff_limit", "score": round(c.score, 3)}
+            for c in candidates[limit:]
+        )
+        candidates = candidates[:limit]
+    elapsed = (time.perf_counter() - start) * 1000.0
+    return DiscoveryResult(task, candidates, considered, excluded, elapsed, truncated)
+
+
+def score_component(comp: dict[str, Any], task: TaskSpec) -> tuple[float, list[str]]:
+    reasons: list[str] = []
+    score = 0.0
+    task_caps = set(task.capabilities)
+    comp_caps = set(comp.get("capabilities", []))
+    shared_caps = task_caps & comp_caps
+    if shared_caps:
+        score += WEIGHTS["capability"] * len(shared_caps)
+        reasons.append("capability:" + ",".join(sorted(shared_caps)))
+    if task.categories and comp.get("category") in task.categories:
+        score += WEIGHTS["category"]
+        reasons.append(f"category:{comp['category']}")
+    keywords = set(k.lower() for k in task.keywords)
+    comp_keywords = set(k.lower() for k in comp.get("keywords", []))
+    if keywords & comp_keywords:
+        hit = sorted(keywords & comp_keywords)
+        score += WEIGHTS["keyword"] * len(hit)
+        reasons.append("keyword:" + ",".join(hit))
+    comp_tags = set(comp.get("tags", []))
+    if task.categories and comp_tags & set(task.categories):
+        score += WEIGHTS["tag"]
+        reasons.append("tag:" + ",".join(sorted(comp_tags & set(task.categories))))
+    name_words = set(comp.get("name", "").lower().replace("-", " ").split())
+    if keywords and name_words & keywords:
+        score += WEIGHTS["name"]
+        reasons.append("name_match")
+    # Category-only matches are weak: they must never outrank a component that
+    # shares an actual capability or keyword with the task.
+    if score > 0 and not shared_caps and not (keywords & comp_keywords) and not (name_words & keywords):
+        score *= 0.35
+        reasons.append("category_only_damped")
+    if comp.get("activation", {}).get("load_policy") == "eager" and score > 0:
+        score += 0.25
+        reasons.append("eager_hint")
+    return score, reasons
+
+
+def select(
+    registry: CapabilityRegistry,
+    candidates: list[Candidate] | list[dict[str, Any]],
+    *,
+    permissions: PermissionSet,
+    ids: list[str] | None = None,
+    types: Iterable[str] | None = None,
+    categories: Iterable[str] | None = None,
+    max_components: int = 20,
+    min_score_ratio: float = 0.4,
+) -> SelectionResult:
+    """Turn candidates into a founded selection.
+
+    The caller (an agent) may pass ``ids`` to pin an explicit selection; every
+    pinned id must be present in the candidate set — selection cannot bypass
+    discovery, which is itself metadata-only, so this is a bookkeeping rule, not
+    a security boundary.
+    """
+    start = time.perf_counter()
+    cand_list = [
+        c if isinstance(c, Candidate) else Candidate(
+            id=c["id"],
+            type=c["type"],
+            category=c["category"],
+            score=float(c.get("score", 0)),
+            reasons=c.get("reasons", []),
+            metadata=c.get("metadata", {}),
+        )
+        for c in candidates
+    ]
+    by_id = {c.id: c for c in cand_list}
+    rejected: list[dict[str, Any]] = []
+    chosen: list[Candidate] = []
+    allowed_types = set(types) if types else None
+    allowed_categories = set(categories) if categories else None
+
+    pinned = set(ids) if ids is not None else set()
+    if ids is not None:
+        unknown = [i for i in ids if i not in by_id]
+        for i in unknown:
+            rejected.append({"id": i, "reason": "not_in_discovery"})
+        for i in ids:
+            if i in by_id:
+                chosen.append(by_id[i])
+    else:
+        top_score = max((c.score for c in cand_list), default=0.0)
+        floor = top_score * min_score_ratio
+        for cand in cand_list:
+            if allowed_types and cand.type not in allowed_types:
+                continue
+            if allowed_categories and cand.category not in allowed_categories:
+                continue
+            if top_score > 0 and cand.score < floor:
+                rejected.append(
+                    {
+                        "id": cand.id,
+                        "reason": "below_relevance_threshold",
+                        "score": round(cand.score, 3),
+                        "floor": round(floor, 3),
+                    }
+                )
+                continue
+            # A candidate whose only signal is its category is not a founded
+            # selection: it happens to live in the right folder, nothing more.
+            # It stays available for an explicit pin, never for automatic pick.
+            if cand.id not in pinned and "category_only_damped" in cand.reasons:
+                rejected.append(
+                    {
+                        "id": cand.id,
+                        "reason": "weak_match_category_only",
+                        "score": round(cand.score, 3),
+                    }
+                )
+                continue
+            chosen.append(cand)
+
+    selected: list[dict[str, Any]] = []
+    for cand in chosen:
+        comp = registry.get(cand.id) if cand.id in registry else None
+        if comp is None:
+            rejected.append({"id": cand.id, "reason": "unknown_component"})
+            continue
+        if comp.get("status") == "deprecated":
+            rejected.append({"id": cand.id, "reason": "status_deprecated"})
+            continue
+        grants = comp.get("permissions", {}).get("grants", []) or []
+        missing = [p for p in grants if not permissions.holds(p)]
+        if missing:
+            rejected.append({"id": cand.id, "reason": "missing_permissions", "missing": missing})
+            continue
+        # Preflight: a candidate whose *required* dependency chain needs permissions
+        # the caller does not hold must not be proposed. Otherwise selection would
+        # hand the agent a component that can never be activated.
+        blocked = _dependency_permission_blockers(registry, comp, permissions)
+        if blocked:
+            rejected.append(
+                {
+                    "id": cand.id,
+                    "reason": "dependency_permission_blocked",
+                    "blocked": blocked,
+                }
+            )
+            continue
+        selected.append(
+            {
+                "id": comp["id"],
+                "type": comp["type"],
+                "category": comp["category"],
+                "score": round(cand.score, 3),
+                "reasons": cand.reasons,
+                "permissions": grants,
+            }
+        )
+    if len(selected) > max_components:
+        for extra in selected[max_components:]:
+            rejected.append({"id": extra["id"], "reason": "selection_limit"})
+        selected = selected[:max_components]
+    elapsed = (time.perf_counter() - start) * 1000.0
+    return SelectionResult(selected, rejected, elapsed)
+
+
+def _dependency_permission_blockers(
+    registry: CapabilityRegistry,
+    comp: dict[str, Any],
+    permissions: PermissionSet,
+    _seen: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    from .resolver import DependencyResolver
+
+    resolver = DependencyResolver(registry)
+    result = resolver.resolve([comp["id"]], permissions=permissions, strict=False)
+    blocked = list(result.permission_blocked)
+    blocked.extend({"id": m["id"], "reason": "missing_dependency"} for m in result.missing)
+    return blocked
+
+
+def quick_search(registry: CapabilityRegistry, text: str) -> list[dict[str, Any]]:
+    """Metadata-only free-text search (no task analysis)."""
+    return [compact_view(c) for c in registry.search(FilterSpec(text=text))]
