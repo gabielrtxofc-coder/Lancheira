@@ -42,6 +42,57 @@ def matches_any(held: Iterable[str], requested: str) -> bool:
     return any(permission_matches(h, requested) for h in held)
 
 
+def permission_covered_by(held: str, ceiling: str) -> bool:
+    """Is every authority in ``held`` also inside ``ceiling``?
+
+    Used for privilege ceilings: a grant may only be *narrowed* as it travels
+    from the host down to an execution.  ``filesystem:read`` is covered by
+    ``filesystem:*`` and by ``*``; ``filesystem:*`` is not covered by
+    ``filesystem:read``; ``shell:execute`` is not covered by anything narrower.
+    """
+    if held == ceiling:
+        return True
+    if ceiling in ("*", "*:*"):
+        return True
+    if held in ("*", "*:*"):
+        # A global wildcard cannot be contained by a domain wildcard.
+        return ceiling in ("*", "*:*")
+    held_domain, _, held_action = held.partition(":")
+    ceil_domain, _, ceil_action = ceiling.partition(":")
+    if held_domain != ceil_domain:
+        return False
+    if ceil_action in ("*", ""):
+        return True
+    return held_action == ceil_action
+
+
+def contains_all(granted: Iterable[str], requested: Iterable[str]) -> bool:
+    """True when ``requested`` adds no authority beyond ``granted``."""
+    granted = list(granted)
+    return all(any(permission_covered_by(r, g) for g in granted) for r in requested)
+
+
+# Domains that can only ever be granted by an explicit host policy, never by a
+# component, a profile picked by an agent, or a caller-supplied argument.
+SENSITIVE_DOMAINS = {
+    "shell",
+    "secret",
+    "network",
+    "browser",
+    "fs",
+    "filesystem",
+    "code",
+    "process",
+    "docker",
+    "cloud",
+}
+
+
+def is_sensitive(perm: str) -> bool:
+    domain = perm.partition(":")[0]
+    return domain in SENSITIVE_DOMAINS or perm in ("*", "*:*")
+
+
 @dataclass
 class PermissionSet:
     granted: set[str] = field(default_factory=set)
@@ -66,6 +117,17 @@ class PermissionSet:
 
     def missing(self, required: Iterable[str]) -> list[str]:
         return [p for p in required if not self.holds(p)]
+
+    def intersect(self, other: "PermissionSet") -> "PermissionSet":
+        """Return a set holding only what both sides hold."""
+        candidates = set(self.granted) | set(other.granted)
+        kept = {p for p in candidates if self.holds(p) and other.holds(p)}
+        denied = set(self.denied) | set(other.denied)
+        return PermissionSet(granted=kept, denied=denied)
+
+    def without_covered_by(self, ceiling: "PermissionSet") -> list[str]:
+        """Granted permissions that fall outside ``ceiling``."""
+        return [p for p in sorted(self.granted) if not ceiling.holds(p)]
 
     def to_dict(self) -> dict[str, list[str]]:
         return {"granted": sorted(self.granted), "denied": sorted(self.denied)}

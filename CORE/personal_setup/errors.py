@@ -106,6 +106,19 @@ class PermissionDeniedError(PersonalSetupError):
         super().__init__("PERMISSION_DENIED", message, d)
 
 
+class AuthorityError(PersonalSetupError):
+    """A grant was requested by a party that does not own that authority.
+
+    Distinct from :class:`PermissionDeniedError` on purpose: this is not "the
+    caller lacks a permission", it is "the caller tried to *create* one".
+    """
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None):
+        d = dict(details or {})
+        d.setdefault("detail_code", "AUTHORITY_VIOLATION")
+        super().__init__("AUTHORITY_VIOLATION", message, d)
+
+
 class ScopeViolationError(PersonalSetupError):
     """An operation crossed the enforced execution boundary."""
 
@@ -113,6 +126,40 @@ class ScopeViolationError(PersonalSetupError):
         d = dict(details or {})
         d.setdefault("detail_code", "SCOPE_VIOLATION")
         super().__init__("SCOPE_VIOLATION", message, d)
+
+
+class ReceiptError(PersonalSetupError):
+    """A discovery receipt was missing, forged, expired, replayed or mis-scoped."""
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None):
+        d = dict(details or {})
+        d.setdefault("detail_code", "RECEIPT_INVALID")
+        super().__init__("RECEIPT_INVALID", message, d)
+
+
+class UnavailableComponentError(PersonalSetupError):
+    """A component exists but is not available (disabled/deprecated)."""
+
+    def __init__(
+        self,
+        component_id: str,
+        status: str,
+        *,
+        operation: str = "",
+        details: dict[str, Any] | None = None,
+    ):
+        d = dict(details or {})
+        d["component_id"] = component_id
+        d["status"] = status
+        if operation:
+            d["operation"] = operation
+        d.setdefault("detail_code", "COMPONENT_DISABLED")
+        super().__init__(
+            "COMPONENT_UNAVAILABLE",
+            f"Component {component_id!r} has status {status!r} and is not available "
+            f"for {operation or 'any operation'}.",
+            d,
+        )
 
 
 class ExecutionClosedError(PersonalSetupError):
