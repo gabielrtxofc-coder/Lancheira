@@ -27,7 +27,7 @@
       ],
       "red_herrings_not_loaded": [],
       "activation": {
-        "execution_id": "exec.1796649593178.1",
+        "execution_id": "exec.1796649622222.1",
         "requested": [
           "agent.marketing.copywriter",
           "skill.marketing.direct-response-copywriting",
@@ -72,7 +72,7 @@
           }
         ],
         "duplicates_prevented": 2,
-        "elapsed_ms": 2.11,
+        "elapsed_ms": 3.72,
         "active_total": 4
       },
       "optional_available": [
@@ -95,7 +95,7 @@
         }
       ],
       "metrics": {
-        "execution_id": "exec.1796649593178.1",
+        "execution_id": "exec.1796649622222.1",
         "components_active": 4,
         "components_loaded": 4,
         "components_ignored": 10,
@@ -110,8 +110,8 @@
           "/home/user/Lancheira/WORKFLOWS/marketing/paid-traffic-campaign.md"
         ],
         "tool_calls": 0,
-        "discovery_ms": 0.16,
-        "activation_ms": 2.11
+        "discovery_ms": 0.23,
+        "activation_ms": 3.72
       },
       "checks": {
         "discovery_found_marketing": true,
@@ -123,6 +123,324 @@
         "conditional_market_research_skipped": true,
         "ignored_components_large": true,
         "closed_revokes_scope": true
+      },
+      "passed": true
+    },
+    {
+      "scenario": "B",
+      "title": "Engineering",
+      "task": "Analise e corrija um erro de código no módulo de pagamento. Traceback anexo.",
+      "candidate_ids": [
+        "agent.engineering.debugger",
+        "skill.engineering.ponytail-debugging",
+        "tool.engineering.code-analysis-tool",
+        "workflow.engineering.bug-repair",
+        "agent.engineering.developer",
+        "rule.engineering.coding-standards"
+      ],
+      "selected_ids": [
+        "agent.engineering.debugger",
+        "skill.engineering.ponytail-debugging",
+        "tool.engineering.code-analysis-tool",
+        "workflow.engineering.bug-repair",
+        "agent.engineering.developer"
+      ],
+      "active": [
+        "agent.engineering.debugger",
+        "agent.engineering.developer",
+        "rule.engineering.coding-standards",
+        "rule.global.context-economy",
+        "skill.engineering.ponytail-debugging",
+        "tool.engineering.code-analysis-tool",
+        "workflow.engineering.bug-repair"
+      ],
+      "plan": {
+        "ok": true,
+        "order": [
+          {
+            "id": "agent.engineering.developer",
+            "kind": "required",
+            "depth": 1,
+            "required_by": "workflow.engineering.bug-repair",
+            "reason": "The patch is applied by the developer."
+          },
+          {
+            "id": "rule.engineering.coding-standards",
+            "kind": "required",
+            "depth": 1,
+            "required_by": "workflow.engineering.bug-repair",
+            "reason": "Every fix ships with a test."
+          },
+          {
+            "id": "rule.global.context-economy",
+            "kind": "required",
+            "depth": 1,
+            "required_by": "agent.engineering.debugger"
+          },
+          {
+            "id": "skill.engineering.ponytail-debugging",
+            "kind": "required",
+            "depth": 1,
+            "required_by": "agent.engineering.debugger",
+            "reason": "Diagnosis follows the minimal-reproduction protocol."
+          },
+          {
+            "id": "agent.engineering.debugger",
+            "kind": "requested",
+            "depth": 0
+          },
+          {
+            "id": "tool.engineering.code-analysis-tool",
+            "kind": "requested",
+            "depth": 0
+          },
+          {
+            "id": "workflow.engineering.bug-repair",
+            "kind": "requested",
+            "depth": 0
+          }
+        ],
+        "optional_available": [
+          {
+            "id": "tool.engineering.code-analysis-tool",
+            "name": "Code Analysis Tool",
+            "justification_required": "pass include_optional_justified_by={id: reason}"
+          }
+        ],
+        "conditional_loaded": [],
+        "conditional_skipped": [
+          {
+            "id": "tool.engineering.code-analysis-tool",
+            "of": "agent.engineering.debugger",
+            "when": "tasks:capability=code-review"
+          }
+        ],
+        "missing": [],
+        "cycles": [],
+        "conflicts": [],
+        "permission_blocked": [],
+        "unavailable": [],
+        "duplicates_prevented": 5
+      },
+      "activation": {
+        "execution_id": "exec.1796649622250.1",
+        "requested": [
+          "agent.engineering.debugger",
+          "skill.engineering.ponytail-debugging",
+          "tool.engineering.code-analysis-tool",
+          "workflow.engineering.bug-repair",
+          "agent.engineering.developer"
+        ],
+        "activated": [
+          "agent.engineering.developer",
+          "rule.engineering.coding-standards",
+          "rule.global.context-economy",
+          "skill.engineering.ponytail-debugging",
+          "agent.engineering.debugger",
+          "tool.engineering.code-analysis-tool",
+          "workflow.engineering.bug-repair"
+        ],
+        "already_active": [],
+        "order": [
+          "agent.engineering.developer",
+          "rule.engineering.coding-standards",
+          "rule.global.context-economy",
+          "skill.engineering.ponytail-debugging",
+          "agent.engineering.debugger",
+          "tool.engineering.code-analysis-tool",
+          "workflow.engineering.bug-repair"
+        ],
+        "kinds": {
+          "agent.engineering.developer": "required",
+          "rule.engineering.coding-standards": "required",
+          "rule.global.context-economy": "required",
+          "skill.engineering.ponytail-debugging": "required",
+          "agent.engineering.debugger": "requested",
+          "tool.engineering.code-analysis-tool": "requested",
+          "workflow.engineering.bug-repair": "requested"
+        },
+        "optional_available": [
+          {
+            "id": "tool.engineering.code-analysis-tool",
+            "name": "Code Analysis Tool",
+            "justification_required": "pass include_optional_justified_by={id: reason}"
+          }
+        ],
+        "conditional_skipped": [
+          {
+            "id": "tool.engineering.code-analysis-tool",
+            "of": "agent.engineering.debugger",
+            "when": "tasks:capability=code-review"
+          }
+        ],
+        "duplicates_prevented": 5,
+        "elapsed_ms": 3.75,
+        "active_total": 7
+      },
+      "metrics": {
+        "execution_id": "exec.1796649622250.1",
+        "components_active": 7,
+        "components_loaded": 7,
+        "components_ignored": 7,
+        "dependencies_resolved": 4,
+        "duplicates_prevented": 5,
+        "denied_operations": 0,
+        "files_read": 7,
+        "files_read_list": [
+          "/home/user/Lancheira/AGENTS/engineering/developer.md",
+          "/home/user/Lancheira/RULES/engineering/coding-standards.md",
+          "/home/user/Lancheira/RULES/global/context-economy.md",
+          "/home/user/Lancheira/SKILLS/engineering/ponytail-debugging.md",
+          "/home/user/Lancheira/AGENTS/engineering/debugger.md",
+          "/home/user/Lancheira/TOOLS/engineering/code-analysis-tool.md",
+          "/home/user/Lancheira/WORKFLOWS/engineering/bug-repair.md"
+        ],
+        "tool_calls": 0,
+        "discovery_ms": 0.14,
+        "activation_ms": 3.75
+      },
+      "checks": {
+        "discovery_found_engineering": true,
+        "selected_engineering_agents": true,
+        "shared_dependency_loaded_once": true,
+        "global_rule_loaded_once": true,
+        "no_marketing_loaded": true,
+        "no_duplicate_loading": true,
+        "plan_matches_activation": true,
+        "one_disk_read_per_component": true,
+        "instructions_readable": true
+      },
+      "passed": true
+    },
+    {
+      "scenario": "C",
+      "title": "Dependencies",
+      "task": "Desenvolva uma campanha de anúncios para um produto digital.",
+      "active_without_optional": [
+        "agent.marketing.copywriter",
+        "rule.global.context-economy",
+        "skill.marketing.direct-response-copywriting"
+      ],
+      "optional_available": [
+        {
+          "id": "tool.marketing.market-research-tool",
+          "name": "Market Research Tool",
+          "justification_required": "pass include_optional_justified_by={id: reason}"
+        }
+      ],
+      "active_with_optional": [
+        "agent.marketing.copywriter",
+        "rule.global.context-economy",
+        "skill.marketing.direct-response-copywriting",
+        "tool.marketing.market-research-tool"
+      ],
+      "activation2": {
+        "execution_id": "exec.1796649622301.1",
+        "requested": [
+          "agent.marketing.copywriter"
+        ],
+        "activated": [
+          "rule.global.context-economy",
+          "skill.marketing.direct-response-copywriting",
+          "tool.marketing.market-research-tool",
+          "agent.marketing.copywriter"
+        ],
+        "already_active": [],
+        "order": [
+          "rule.global.context-economy",
+          "skill.marketing.direct-response-copywriting",
+          "tool.marketing.market-research-tool",
+          "agent.marketing.copywriter"
+        ],
+        "kinds": {
+          "rule.global.context-economy": "required",
+          "skill.marketing.direct-response-copywriting": "required",
+          "tool.marketing.market-research-tool": "optional",
+          "agent.marketing.copywriter": "requested"
+        },
+        "optional_available": [],
+        "conditional_skipped": [
+          {
+            "id": "skill.marketing.market-research",
+            "of": "agent.marketing.copywriter",
+            "when": "tasks:capability=market-research"
+          }
+        ],
+        "duplicates_prevented": 0,
+        "elapsed_ms": 3.96,
+        "active_total": 4
+      },
+      "checks": {
+        "required_dependency_resolved": true,
+        "shared_global_rule_single": true,
+        "conditional_not_triggered": true,
+        "optional_not_autoloaded": true,
+        "optional_proposed": true,
+        "optional_loaded_when_justified": true,
+        "optional_callable_when_active": true,
+        "tool_call_recorded": true,
+        "duplicates_prevented": true,
+        "no_duplicate_components": true
+      },
+      "passed": true
+    },
+    {
+      "scenario": "D",
+      "title": "Isolation",
+      "task": "Desenvolva uma campanha de anúncios para um produto digital.",
+      "active": [],
+      "attempts": [
+        {
+          "attempt": "read:agent.marketing.market-researcher",
+          "blocked": true,
+          "code": "SCOPE_VIOLATION",
+          "detail_code": "COMPONENT_NOT_ACTIVE",
+          "message": "read on 'agent.marketing.market-researcher' denied: the component is registered but not active in this execution. Discovery does not grant activation."
+        },
+        {
+          "attempt": "read:agent.engineering.debugger",
+          "blocked": true,
+          "code": "SCOPE_VIOLATION",
+          "detail_code": "COMPONENT_NOT_ACTIVE",
+          "message": "read on 'agent.engineering.debugger' denied: the component is registered but not active in this execution. Discovery does not grant activation."
+        },
+        {
+          "attempt": "call_tool:market_research_tool",
+          "blocked": true,
+          "code": "SCOPE_VIOLATION",
+          "detail_code": "TOOL_NOT_AVAILABLE",
+          "message": "Tool 'market_research_tool' is not available in this execution (active tools: [])."
+        },
+        {
+          "attempt": "activate:agent.engineering.developer",
+          "blocked": true,
+          "code": "SCOPE_VIOLATION",
+          "detail_code": "MISSING_GRANTS",
+          "message": "Cannot activate agent.engineering.developer: caller lacks permission(s) ['filesystem:write', 'code:execute']."
+        },
+        {
+          "attempt": "import:skill.engineering.ponytail-debugging",
+          "blocked": true,
+          "code": "SCOPE_VIOLATION",
+          "detail_code": "COMPONENT_NOT_ACTIVE",
+          "message": "import on 'skill.engineering.ponytail-debugging' denied: the component is registered but not active in this execution. Discovery does not grant activation."
+        },
+        {
+          "attempt": "call_tool_without_permission",
+          "blocked": true,
+          "code": "SCOPE_VIOLATION",
+          "detail_code": "PERMISSION_NOT_HELD",
+          "message": "Invocating tool 'market_research_tool' requires 'tools:execute', which this execution does not hold."
+        }
+      ],
+      "security_events": 5,
+      "checks": {
+        "all_attempts_blocked": true,
+        "attempt_count": true,
+        "denials_recorded_in_security_log": true,
+        "reasons_machine_readable": true,
+        "denials_counted": true,
+        "execution_still_usable": true
       },
       "passed": true
     },
@@ -186,7 +504,7 @@
         ]
       },
       "activation": {
-        "execution_id": "exec.1796649593195.1",
+        "execution_id": "exec.1796649622370.1",
         "requested": [
           "agent.marketing.copywriter",
           "agent.engineering.developer"
@@ -230,7 +548,7 @@
         ],
         "conditional_skipped": [],
         "duplicates_prevented": 2,
-        "elapsed_ms": 2.94,
+        "elapsed_ms": 3.36,
         "active_total": 6
       },
       "checks": {
@@ -246,6 +564,6 @@
     }
   ],
   "passed": true,
-  "total": 2,
+  "total": 5,
   "failed": []
 }
