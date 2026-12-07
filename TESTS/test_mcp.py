@@ -10,6 +10,7 @@ from pathlib import Path
 from support import REPO_ROOT
 
 from personal_setup.mcp import PERMISSION_PROFILES, McpFacade
+from personal_setup.policy import HostPolicy, profile_permissions
 from personal_setup.session import PersonalSetupSession
 
 MARKETING_TASK = "Desenvolva uma campanha de anúncios para um produto digital."
@@ -18,7 +19,16 @@ MARKETING_TASK = "Desenvolva uma campanha de anúncios para um produto digital."
 class FacadeTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="ps-mcp-")
-        self.session = PersonalSetupSession(REPO_ROOT, journal_root=Path(self.tmp.name))
+        # The host states its authority; the agent-facing facade can only narrow it.
+        self.policy = HostPolicy(
+            authority=profile_permissions("operator"),
+            default_profile="default",
+            grantable=profile_permissions("operator"),
+            label="test-host",
+        )
+        self.session = PersonalSetupSession(
+            REPO_ROOT, journal_root=Path(self.tmp.name), policy=self.policy
+        )
         self.facade = McpFacade(self.session)
 
     def tearDown(self):
@@ -26,6 +36,21 @@ class FacadeTestCase(unittest.TestCase):
 
     def call(self, method: str, **params):
         return self.facade.handle(method, params)
+
+    def discover(self, execution_id: str, **kwargs) -> dict:
+        """Discover inside an execution and return the result with its receipt."""
+        result = self.call("ps_discover", task=MARKETING_TASK, execution_id=execution_id, **kwargs)
+        self.assertTrue(result["ok"], result)
+        return result
+
+    def select(self, execution_id: str, discovered: dict, **kwargs) -> dict:
+        return self.call(
+            "ps_select",
+            execution_id=execution_id,
+            candidate_ids=[c["id"] for c in discovered["candidates"]],
+            discovery_receipt=discovered["discovery_receipt"]["receipt"],
+            **kwargs,
+        )
 
 
 class TestManifest(FacadeTestCase):
@@ -84,7 +109,11 @@ class TestHandshakeAndDiscovery(FacadeTestCase):
         self.assertNotIn("content", result["components"][0])
 
     def test_discover_returns_metadata_only(self):
-        result = self.call("ps_discover", task=MARKETING_TASK)
+        started = self.call("ps_start_execution", task=MARKETING_TASK, profile="default")
+        self.assertTrue(started["ok"], started)
+        result = self.call(
+            "ps_discover", task=MARKETING_TASK, execution_id=started["execution_id"]
+        )
         self.assertTrue(result["ok"])
         self.assertTrue(result["candidates"])
         self.assertNotIn("## Instructions", json.dumps(result))
@@ -118,12 +147,17 @@ class TestExecutionFlow(FacadeTestCase):
 
     def test_full_flow(self):
         execution_id = self._execution()
-        discovered = self.call("ps_discover", task=MARKETING_TASK)
+        discovered = self.call(
+            "ps_discover", task=MARKETING_TASK, execution_id=execution_id
+        )
+        self.assertTrue(discovered["ok"], discovered)
+        self.assertIn("discovery_receipt", discovered)
         candidate_ids = [c["id"] for c in discovered["candidates"]]
         selected = self.call(
             "ps_select",
             execution_id=execution_id,
             candidate_ids=candidate_ids,
+            discovery_receipt=discovered["discovery_receipt"]["receipt"],
         )
         self.assertTrue(selected["ok"], selected)
         selected_ids = selected["selected_ids"]
@@ -161,12 +195,8 @@ class TestExecutionFlow(FacadeTestCase):
 
     def test_read_before_activation_is_refused(self):
         execution_id = self._execution()
-        discovered = self.call("ps_discover", task=MARKETING_TASK)
-        self.call(
-            "ps_select",
-            execution_id=execution_id,
-            candidate_ids=[c["id"] for c in discovered["candidates"]],
-        )
+        discovered = self.discover(execution_id)
+        self.select(execution_id, discovered)
         result = self.call(
             "ps_read", execution_id=execution_id, component_id="agent.marketing.copywriter"
         )
@@ -180,12 +210,8 @@ class TestExecutionFlow(FacadeTestCase):
 
     def test_readonly_profile_cannot_activate(self):
         execution_id = self._execution(profile="readonly")
-        discovered = self.call("ps_discover", task=MARKETING_TASK)
-        selected = self.call(
-            "ps_select",
-            execution_id=execution_id,
-            candidate_ids=[c["id"] for c in discovered["candidates"]],
-        )
+        discovered = self.discover(execution_id)
+        selected = self.select(execution_id, discovered)
         # a readonly execution can select read-only components but activate nothing
         self.assertTrue(
             all(
@@ -204,12 +230,8 @@ class TestExecutionFlow(FacadeTestCase):
 
     def test_tool_surface(self):
         execution_id = self._execution()
-        discovered = self.call("ps_discover", task=MARKETING_TASK)
-        self.call(
-            "ps_select",
-            execution_id=execution_id,
-            candidate_ids=[c["id"] for c in discovered["candidates"]],
-        )
+        discovered = self.discover(execution_id)
+        self.select(execution_id, discovered)
         self.call(
             "ps_activate",
             execution_id=execution_id,
@@ -238,34 +260,36 @@ class TestExecutionFlow(FacadeTestCase):
         self.assertEqual(bad["error"]["details"]["detail_code"], "TOOL_INVALID_ARGUMENTS")
 
 
-class TestReceiptWaiver(FacadeTestCase):
-    def test_waiver_is_explicit_and_journalled(self):
+class TestNoReceiptWaiver(FacadeTestCase):
+    """The old env-var waiver is gone: it bypassed the receipt check entirely."""
+
+    def test_environment_variable_cannot_bypass_receipts(self):
         import os
 
         execution_id = self.call(
             "ps_start_execution", task=MARKETING_TASK, profile="operator"
         )["execution_id"]
-        self.call("ps_discover", task=MARKETING_TASK)
-        # default: activation without selection is refused
-        refused = self.call(
+        self.discover(execution_id)
+        before = self.call(
             "ps_activate", execution_id=execution_id,
             component_ids=["agent.marketing.copywriter"],
         )
-        self.assertFalse(refused["ok"])
+        self.assertFalse(before["ok"])
 
         os.environ["PERSONAL_SETUP_ALLOW_UNDISCOVERED_ACTIVATION"] = "1"
         try:
-            waived = self.call(
+            after = self.call(
                 "ps_activate", execution_id=execution_id,
                 component_ids=["agent.marketing.copywriter"],
             )
         finally:
             del os.environ["PERSONAL_SETUP_ALLOW_UNDISCOVERED_ACTIVATION"]
-        self.assertTrue(waived["ok"], waived)
-        events = [
-            e["event"] for e in self.session.journal.read(execution_id=execution_id)
-        ]
-        self.assertIn("contract.receipts_waived", events)
+        self.assertFalse(after["ok"], after)
+        self.assertEqual(
+            after["error"]["details"]["detail_code"], "ACTIVATION_WITHOUT_DISCOVERY"
+        )
+        events = [e["event"] for e in self.session.journal.read(execution_id=execution_id)]
+        self.assertNotIn("contract.receipts_waived", events)
 
 
 class TestFacadeAudit(FacadeTestCase):
@@ -278,7 +302,7 @@ class TestFacadeAudit(FacadeTestCase):
 
     def test_journal_records_sequence_is_monotonic(self):
         execution_id = self.call("ps_start_execution", task=MARKETING_TASK)["execution_id"]
-        self.call("ps_discover", task=MARKETING_TASK)
+        self.discover(execution_id)
         self.call("ps_close", execution_id=execution_id)
         events = self.session.journal.read(execution_id=execution_id)
         seqs = [e["seq"] for e in events]
