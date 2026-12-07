@@ -366,22 +366,61 @@ class Execution:
         self._require_open()
         self._require_permission("component:read", operation="select")
 
+        # An explicitly empty request is a caller error, and it is the same error
+        # whether it is spelled ids=[] or requested=[].  Rejected before any
+        # receipt state is touched, so the discovery is still usable.  An empty
+        # list is never a way to say "everything": that is spelled by omitting the
+        # argument, which is a different request and keeps the filters in play.
+        for name, value in (("ids", ids), ("requested", requested)):
+            if value is not None and not value:
+                raise PersonalSetupError(
+                    "EMPTY_SELECTION",
+                    f"An empty '{name}' list selects nothing. Pass the candidate ids "
+                    "you want, or omit the argument to select from all discovered "
+                    "candidates.",
+                    {"execution_id": self.execution_id, "detail_code": "EMPTY_SELECTION"},
+                )
+        # Same rule for an explicitly empty candidate list: "select nothing" is not
+        # a request, and it must never be read as "select everything".  Omitting
+        # the argument is the only way to say "all discovered candidates".
+        if isinstance(candidates, list) and not candidates:
+            raise PersonalSetupError(
+                "EMPTY_SELECTION",
+                "An empty candidate list selects nothing. Pass the candidates you "
+                "want, or omit the argument to select from all discovered candidates.",
+                {"execution_id": self.execution_id, "detail_code": "EMPTY_SELECTION"},
+            )
+
         if isinstance(candidates, DiscoveryResult):
             receipt_token = discovery_receipt or candidates.discovery_receipt_token
             candidates = candidates.candidates
         else:
             receipt_token = discovery_receipt
 
-        # Resolve the discovery this selection rests on.
+        # Resolve the discovery this selection rests on.  The claim is taken
+        # atomically *before* any work happens: check-and-mark is one operation,
+        # so two concurrent selections cannot both proceed on one receipt.
+        claimed = False
         if receipt_token:
-            receipt = self.session.receipts.verify(
+            receipt = self.session.receipts.claim(
                 receipt_token,
                 execution_id=self.execution_id,
                 session_id=self.session.session_id,
-                consume=False,
             )
+            claimed = True
         else:
-            receipt = self._latest_pending_discovery()
+            pending = self._latest_pending_discovery()
+            if pending is not None:
+                # Same claim discipline: taking the latest discovery is still a
+                # claim, so a concurrent select() on the same receipt is refused.
+                receipt = self.session.receipts.claim(
+                    pending.token,
+                    execution_id=self.execution_id,
+                    session_id=self.session.session_id,
+                )
+                claimed = True
+            else:
+                receipt = None
             if receipt is None:
                 raise ReceiptError(
                     "Selection requires a discovery performed in this execution. "
@@ -391,131 +430,165 @@ class Execution:
                              "execution_id": self.execution_id},
                 )
 
-        presented = set(receipt.component_ids)
-        # Trusted metadata for this discovery, held by the runtime.  Type, category,
-        # score and reasons come from here -- never from the caller's objects and
-        # never from the caller's arguments.
-        trusted: dict[str, Candidate] = {
-            c.id: c for c in self.session.receipts.candidates(receipt.token)
-        }
-        if not trusted:
-            # Two distinct cases, deliberately not conflated:
-            #  * the discovery legitimately found nothing -> there is simply
-            #    nothing to select (EMPTY_SELECTION);
-            #  * the receipt covers candidates but carries no payload (raw API
-            #    use) -> selection must not degrade into "select from bare ids",
-            #    which would silently disable the relevance floor and every
-            #    metadata filter (RECEIPT_NO_PAYLOAD).
-            if not presented:
+        # Everything below runs while the receipt is claimed.  A failure releases
+        # the claim (the receipt stays usable); success consumes it.
+        try:
+            presented = set(receipt.component_ids)
+            # Trusted metadata for this discovery, held by the runtime.  Type, category,
+            # score and reasons come from here -- never from the caller's objects and
+            # never from the caller's arguments.
+            trusted: dict[str, Candidate] = {
+                c.id: c for c in self.session.receipts.candidates(receipt.token)
+            }
+            if not trusted:
+                # Two distinct cases, deliberately not conflated:
+                #  * the discovery legitimately found nothing -> there is simply
+                #    nothing to select (EMPTY_SELECTION);
+                #  * the receipt covers candidates but carries no payload (raw API
+                #    use) -> selection must not degrade into "select from bare ids",
+                #    which would silently disable the relevance floor and every
+                #    metadata filter (RECEIPT_NO_PAYLOAD).
+                if not presented:
+                    raise PersonalSetupError(
+                        "EMPTY_SELECTION",
+                        "The discovery presented no candidates; there is nothing to select.",
+                        {"execution_id": self.execution_id,
+                         "detail_code": "EMPTY_SELECTION"},
+                    )
+                raise ReceiptError(
+                    "This discovery receipt carries no candidate payload, so selection "
+                    "cannot be founded on discovery metadata. Re-run discovery.",
+                    details={"detail_code": "RECEIPT_NO_PAYLOAD",
+                             "execution_id": self.execution_id},
+                )
+
+            # Ids the caller named that this discovery never presented.  Both id
+            # modes (``ids`` pins, ``requested`` filters) report them the same way:
+            # journalled as a rejection *and* surfaced in ``result.rejected``, so a
+            # caller that asked for three ids and got two selected can see which
+            # one was dropped instead of inferring it from a count.
+            not_presented: list[str] = []
+            if ids:
+                not_presented.extend(cid for cid in ids if cid not in presented)
+                ids = [cid for cid in ids if cid in presented]
+            if requested is not None:
+                not_presented.extend(cid for cid in requested if cid not in presented)
+                requested = [cid for cid in requested if cid in presented]
+            if not_presented:
+                self.session.security_log.write(
+                    "security.selection_rejected",
+                    self.execution_id,
+                    detail_code="CANDIDATE_NOT_DISCOVERED",
+                    rejected=not_presented,
+                    receipt=receipt.token,
+                )
+
+            # The caller names candidates; the runtime describes them.  Any type,
+            # category or score supplied by the caller is ignored: the entry used for
+            # filtering is the one discovery recorded against this receipt.
+            kept: list[Candidate] = []
+            rejected_ids: list[str] = []
+            seen: set[str] = set()
+            for c in candidates or []:
+                cid = c.id if isinstance(c, Candidate) else (c or {}).get("id")
+                if not cid or cid in seen:
+                    continue
+                seen.add(cid)
+                if cid not in presented:
+                    rejected_ids.append(cid)
+                    continue
+                authoritative = trusted.get(cid)
+                if authoritative is None:
+                    # Presented but absent from the payload: treat as forged.
+                    rejected_ids.append(cid)
+                    continue
+                kept.append(authoritative)
+            if rejected_ids:
+                self.session.security_log.write(
+                    "security.selection_rejected",
+                    self.execution_id,
+                    detail_code="CANDIDATE_NOT_DISCOVERED",
+                    rejected=rejected_ids,
+                    receipt=receipt.token,
+                )
+
+            # The candidate set to narrow down.  Three cases, one rule -- the
+            # metadata always comes from the discovery payload, never from the
+            # caller and never from bare ids:
+            #  * the caller supplied candidate objects -> those, restricted to the
+            #    presented set above;
+            #  * the caller named ids (``requested``/``ids``, the MCP path) -> the
+            #    trusted payload entries for exactly those ids;
+            #  * the caller supplied neither -> the whole trusted payload.  Without
+            #    this, ``types``/``categories`` could never be used on their own:
+            #    select(receipt, types=[...]) would always look like an empty
+            #    selection even though the discovery had matching candidates.
+            named = list(requested or []) + list(ids or [])
+            if not kept:
+                if named:
+                    kept = [trusted[cid] for cid in named if cid in trusted]
+                elif ids is None and requested is None:
+                    # ``requested`` and ``ids`` both stay None, so the discovery-level
+                    # filtering (relevance floor, weak-match rule) still applies:
+                    # "select from everything discovered" is a filter over the
+                    # payload, not a pin that bypasses the floor.
+                    kept = list(trusted.values())
+
+            if not kept:
                 raise PersonalSetupError(
                     "EMPTY_SELECTION",
-                    "The discovery presented no candidates; there is nothing to select.",
+                    "None of the discovered candidates can be selected.",
                     {"execution_id": self.execution_id,
                      "detail_code": "EMPTY_SELECTION"},
                 )
-            raise ReceiptError(
-                "This discovery receipt carries no candidate payload, so selection "
-                "cannot be founded on discovery metadata. Re-run discovery.",
-                details={"detail_code": "RECEIPT_NO_PAYLOAD",
-                         "execution_id": self.execution_id},
+
+            result = select(
+                self.session.registry,
+                kept,
+                permissions=self.permissions,
+                ids=ids,
+                requested=requested,
+                types=types,
+                categories=categories,
+                max_components=max_components,
             )
+            for cid in not_presented:
+                if not any(r.get("id") == cid for r in result.rejected):
+                    result.rejected.append(
+                        {"id": cid, "reason": "not_in_discovery",
+                         "detail_code": "CANDIDATE_NOT_DISCOVERED"}
+                    )
+            self.selection_count += 1
 
-        # ``ids`` is now a *filter* over the presented set, never a source of ids.
-        if ids:
-            unknown = [cid for cid in ids if cid not in presented]
-            if unknown:
-                self.session.security_log.write(
-                    "security.selection_rejected",
-                    self.execution_id,
-                    detail_code="CANDIDATE_NOT_DISCOVERED",
-                    rejected=unknown,
-                    receipt=receipt.token,
-                )
-            ids = [cid for cid in ids if cid in presented]
-
-        if requested is not None:
-            unknown = [cid for cid in requested if cid not in presented]
-            if unknown:
-                self.session.security_log.write(
-                    "security.selection_rejected",
-                    self.execution_id,
-                    detail_code="CANDIDATE_NOT_DISCOVERED",
-                    rejected=unknown,
-                    receipt=receipt.token,
-                )
-            requested = [cid for cid in requested if cid in presented]
-
-        # The caller names candidates; the runtime describes them.  Any type,
-        # category or score supplied by the caller is ignored: the entry used for
-        # filtering is the one discovery recorded against this receipt.
-        kept: list[Candidate] = []
-        rejected_ids: list[str] = []
-        seen: set[str] = set()
-        for c in candidates or []:
-            cid = c.id if isinstance(c, Candidate) else (c or {}).get("id")
-            if not cid or cid in seen:
-                continue
-            seen.add(cid)
-            if cid not in presented:
-                rejected_ids.append(cid)
-                continue
-            authoritative = trusted.get(cid)
-            if authoritative is None:
-                # Presented but absent from the payload: treat as forged.
-                rejected_ids.append(cid)
-                continue
-            kept.append(authoritative)
-        if rejected_ids:
-            self.session.security_log.write(
-                "security.selection_rejected",
+            # One rule: a receipt is consumed by a selection that actually selected
+            # something.  A zero-result selection (filters excluded everything, or
+            # every requested id was dropped) returns its result with ok=True but
+            # releases the claim, so the caller can retry and the discovery is not
+            # burned for nothing.
+            #
+            # This is also what makes the single-use guarantee airtight: a consumed
+            # receipt always corresponds to a non-empty result, so no sequence of
+            # calls can obtain two successful selections from one discovery.
+            if result.selected:
+                self._consume_discovery(receipt)
+            elif claimed:
+                self.session.receipts.release(receipt.token)
+            self.discovered_components |= presented
+            self.session.journal.write(
+                "task.selected",
                 self.execution_id,
-                detail_code="CANDIDATE_NOT_DISCOVERED",
-                rejected=rejected_ids,
-                receipt=receipt.token,
+                selected=[s["id"] for s in result.selected],
+                rejected=result.rejected,
+                elapsed_ms=result.elapsed_ms,
+                discovery_receipt=receipt.token,
+                discovery_ref=receipt.discovery_ref,
             )
+            return result
 
-        # When the caller names ids instead of supplying candidate objects (the
-        # MCP path), the candidate set *is* the runtime's trusted payload,
-        # restricted to those ids.  It is never rebuilt from the ids alone: the
-        # metadata has to come from discovery.
-        named = list(requested or []) + list(ids or [])
-        if not kept and named:
-            kept = [trusted[cid] for cid in named if cid in trusted]
-
-        if not kept and not ids and requested is None:
-            raise PersonalSetupError(
-                "EMPTY_SELECTION",
-                "The discovery presented no candidates that could be selected.",
-                {"execution_id": self.execution_id,
-                 "detail_code": "EMPTY_SELECTION"},
-            )
-
-        result = select(
-            self.session.registry,
-            kept,
-            permissions=self.permissions,
-            ids=ids,
-            requested=requested,
-            types=types,
-            categories=categories,
-            max_components=max_components,
-        )
-        self.selection_count += 1
-
-        # Consume only after the selection succeeded: a failed validation must not
-        # burn the caller's discovery.
-        self._consume_discovery(receipt)
-        self.discovered_components |= presented
-        self.session.journal.write(
-            "task.selected",
-            self.execution_id,
-            selected=[s["id"] for s in result.selected],
-            rejected=result.rejected,
-            elapsed_ms=result.elapsed_ms,
-            discovery_receipt=receipt.token,
-            discovery_ref=receipt.discovery_ref,
-        )
-        return result
+        except BaseException:
+            if claimed:
+                self.session.receipts.release(receipt.token)
+            raise
 
     # -- discovery bookkeeping -------------------------------------------
 

@@ -10,14 +10,14 @@
 ## 0. Sumário executivo
 
 A Fase 1 está concluída e verificada. Todos os treze componentes exigidos estão
-implementados, os cinco cenários de demonstração passam, e uma suíte de 268 testes
+implementados, os cinco cenários de demonstração passam, e uma suíte de 290 testes
 automatizados cobre os mecanismos centrais com verificação de **efeito**, não
 apenas de ausência de exceção.
 
 | Métrica | Resultado |
 |---|---|
 | Componentes no catálogo | 14 (4 agentes, 3 skills, 2 tools, 2 workflows, 3 regras) |
-| Testes automatizados | **268 / 268 aprovados** |
+| Testes automatizados | **290 / 290 aprovados** |
 | Integridade do registry | `ok`, 0 erros, 0 avisos, 0 drift |
 | Cenários A–E | **5 / 5 aprovados** |
 | Descoberta em escala (1004 componentes) | **9,85 ms** |
@@ -97,8 +97,8 @@ Lancheira/
 ├── RULES/engineering/coding-standards.md
 ├── REGISTRY/index.json + schema/component.v1.schema.json
 ├── RUNTIME/handlers.py + demo-results.json
-├── TESTS/ 12 suítes, 268 testes
-├── DOCUMENTATION/ manual, contrato, padrão, limitações, 10 ADRs, este relatório
+├── TESTS/ 13 suítes, 290 testes
+├── DOCUMENTATION/ manual, contrato, padrão, limitações, 11 ADRs, este relatório
 ├── bin/pspec
 ├── .gitignore
 └── README.md
@@ -187,7 +187,7 @@ corrompida.
 
 ```
 $ python3 -m unittest discover -s TESTS -v
-Ran 268 tests in 6.2s
+Ran 290 tests in 6.1s
 OK
 ```
 
@@ -204,6 +204,7 @@ OK
 | `test_journal.py` | 13 | ordem, apêndice, redação, corrupção, lifecycle | OK |
 | `test_cli.py` | 8 | comandos documentados, erros JSON | OK |
 | `test_security_adversarial.py` | 65 | os três achados da auditoria, atacados e bloqueados | OK |
+| `test_concurrency_receipts.py` | 22 | claim atômico do recibo, 1 seleção por descoberta sob 6–8 threads, `RECEIPT_IN_USE`, release em falha, janela alargada | OK |
 | `test_mcp_selection_metadata.py` | 34 | seleção MCP usa metadados da descoberta; agente não os influencia | OK |
 
 ### 4.1 Cenários de demonstração
@@ -298,6 +299,49 @@ o esperado:
    autoritativas, ampliando privilégio no CLI. Corrigido (menor privilégio).
 7. **Validação de ativação em lote não era atômica** em caso de permissão. Corrigido.
 
+### 4.4 Auditoria de encerramento — dois achados
+
+**Achado A — corrida de concorrência no recibo (reproduzida e fechada).**
+`Execution.select` verificava o recibo e só o consumia no *fim*. O `verify`
+liberava o lock, a seleção rodava fora dele e `mark_consumed` vinha por último.
+Duas chamadas podiam ver o mesmo recibo válido antes de qualquer consumo.
+
+Reproduzido antes da correção com uma sonda que alarga a janela (sleep de 50 ms
+injetado no `select` de descoberta, oito threads liberadas por uma barreira):
+**8 seleções bem-sucedidas de um único recibo, em 3 de 3 tentativas.** Não era
+hipótese.
+
+Correção: `ReceiptLedger.claim()` faz verificação e marcação na *mesma* seção
+crítica, antes de qualquer trabalho; `release()` libera a claim quando a seleção
+falha. Mesma sonda, depois da correção: **1 sucesso e 7 recusas (`RECEIPT_IN_USE`),
+em 3 de 3 tentativas.** `TESTS/test_concurrency_receipts.py` fixa o achado: com a
+correção revertida ele falha com "8 selections succeeded from one receipt"; com a
+correção, passa.
+
+**Achado B — contrato de listas vazias (três inconsistências, unificadas).**
+A auditoria pediu para verificar `ids=[]`, `requested=[]` e ausência de ids.
+Havia três comportamentos diferentes para a mesma ideia:
+
+| entrada | antes | depois |
+|---|---|---|
+| `requested=[]` | sucesso com 0 seleções, **consumindo o recibo** | `EMPTY_SELECTION`, recibo intacto |
+| `ids=[]` | `EMPTY_SELECTION` | `EMPTY_SELECTION`, recibo intacto |
+| `select(receipt, types=[...])` | **sempre** `EMPTY_SELECTION` — filtro inutilizável sozinho | filtra os candidatos descobertos |
+| `requested=[válido, desconhecido]` | desconhecido descartado sem constar em `rejected` | reportado como `not_in_discovery` |
+| `ids=[válido, desconhecido]` | desconhecido descartado em silêncio | reportado como `not_in_discovery` |
+| `select([], receipt)` | (após o primeiro ajuste) virava "selecionar tudo" | `EMPTY_SELECTION` |
+
+Regra única, agora documentada em `AGENT_CONTRACT.md`: **uma lista vazia é sempre
+erro do chamador, nunca "tudo"**; "tudo descoberto" se diz *omitindo* o argumento,
+e nesse caso os filtros de descoberta continuam valendo. E **um recibo é
+consumido por uma seleção que selecionou algo**: resultado zero libera a claim,
+porque nada foi obtido.
+
+O caso `select([], receipt)` foi um **defeito introduzido pela própria correção**,
+detectado antes do commit e coberto por teste: sem a guarda, uma lista de
+candidatos explícita e vazia teria sido lida como "todos os descobertos", alargando
+a seleção além do pedido.
+
 ---
 
 ## 5. Limitações técnicas identificadas
@@ -357,8 +401,8 @@ metadados.
 - ✅ §3.7 contrato vendor-neutral com requisitos mínimos documentados
 - ✅ §4 princípio de seleção seletiva demonstrado nos cenários e nas métricas
 - ✅ §5 cenários A–E funcionais
-- ✅ §6 268 testes com verificação de efeito + métricas
-- ✅ §7 documentação (manual, contrato, padrão, limitações, 10 ADRs, este relatório)
+- ✅ §6 290 testes com verificação de efeito + métricas
+- ✅ §7 documentação (manual, contrato, padrão, limitações, 11 ADRs, este relatório)
 - ✅ §8 restrições respeitadas (14 componentes, sem GUI, sem SaaS, sem pipeline,
   sem dependência de modelo único, sem antecipar Fases 2/3)
 
@@ -398,7 +442,7 @@ real:
 | contrato documentado | `AGENT_CONTRACT.md` + `test_mcp` 19/19 |
 | testes adversariais | `test_security_adversarial` 65/65 |
 | cenários A–E funcionando | `demo all` → 5/5 |
-| testes aprovados | 268 / 268 |
+| testes aprovados | 290 / 290 |
 | documentação atualizada | manual, contrato, padrão, limitações, ADRs, relatório |
 
 **Ressalva honesta:** o isolamento entregue é o máximo tecnicamente possível
@@ -457,7 +501,11 @@ O limite in-process está declarado em `LIMITATIONS.md §9.2.1` e travado por
 - `test_security_adversarial.py`: **65 testes**, cada ataque acima reproduzido
   depois transformado em teste. Os três cenários de ataque falham no código
   antigo (verificado em worktree limpo sobre `ddd7914`), passam no atual.
-- Suíte completa: **268 / 268**. `verify_phase1`: **10 / 10**.
+- `test_concurrency_receipts.py`: **22 testes**. A corrida do achado A é
+  reproduzida com a janela alargada e a invariante é verificada por estado (uma
+  seleção, um consumo, nenhuma claim vazada), não por ordenação. Revertendo a
+  correção, 6 dos 22 falham — inclusive "8 selections succeeded from one receipt".
+- Suíte completa: **290 / 290**. `verify_phase1`: **10 / 10**.
 - Cenários A–E: passam; baseline preservado (A = 4 ativos / 10 ignorados,
   B = 7 / 7, D = 6/6 bloqueados com 5 eventos de segurança).
 - Clone limpo validado.
@@ -479,7 +527,7 @@ pronta para re-auditoria; a declaração cabe a quem auditar.
 ```bash
 cd Lancheira
 python3 bin/verify_phase1                   # 10 portões de aceitação (exit 0 = aprovado)
-python3 -m unittest discover -s TESTS -v    # 268 testes
+python3 -m unittest discover -s TESTS -v    # 290 testes
 ./bin/pspec registry validate               # integridade: ok, 0 drift
 ./bin/pspec demo all                        # 5 cenários
 ./bin/pspec discover "Desenvolva uma campanha de anúncios para um produto digital."

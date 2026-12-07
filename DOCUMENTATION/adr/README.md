@@ -16,6 +16,7 @@ escondido no código ou em conversas.
 | [008](ADR-008-host-authority-policy.md) | Autoridade de permissão pertence ao host | aceita |
 | [009](ADR-009-discovery-receipts.md) | Recibos de descoberta com identidade verificável | aceita |
 | [010](ADR-010-discovery-payload-ownership.md) | O payload da descoberta pertence ao runtime | aceita |
+| [011](ADR-011-atomic-receipt-claim.md) | Recibo reivindicado atomicamente, antes da seleção | aceita |
 
 ## Convenção
 

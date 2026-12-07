@@ -27,7 +27,7 @@
       ],
       "red_herrings_not_loaded": [],
       "activation": {
-        "execution_id": "exec.1796649622222.1",
+        "execution_id": "exec.1796654267289.1",
         "requested": [
           "agent.marketing.copywriter",
           "skill.marketing.direct-response-copywriting",
@@ -72,7 +72,7 @@
           }
         ],
         "duplicates_prevented": 2,
-        "elapsed_ms": 3.72,
+        "elapsed_ms": 2.76,
         "active_total": 4
       },
       "optional_available": [
@@ -95,7 +95,7 @@
         }
       ],
       "metrics": {
-        "execution_id": "exec.1796649622222.1",
+        "execution_id": "exec.1796654267289.1",
         "components_active": 4,
         "components_loaded": 4,
         "components_ignored": 10,
@@ -110,8 +110,8 @@
           "/home/user/Lancheira/WORKFLOWS/marketing/paid-traffic-campaign.md"
         ],
         "tool_calls": 0,
-        "discovery_ms": 0.23,
-        "activation_ms": 3.72
+        "discovery_ms": 0.15,
+        "activation_ms": 2.76
       },
       "checks": {
         "discovery_found_marketing": true,
@@ -223,7 +223,7 @@
         "duplicates_prevented": 5
       },
       "activation": {
-        "execution_id": "exec.1796649622250.1",
+        "execution_id": "exec.1796654267319.1",
         "requested": [
           "agent.engineering.debugger",
           "skill.engineering.ponytail-debugging",
@@ -274,11 +274,11 @@
           }
         ],
         "duplicates_prevented": 5,
-        "elapsed_ms": 3.75,
+        "elapsed_ms": 4.13,
         "active_total": 7
       },
       "metrics": {
-        "execution_id": "exec.1796649622250.1",
+        "execution_id": "exec.1796654267319.1",
         "components_active": 7,
         "components_loaded": 7,
         "components_ignored": 7,
@@ -296,8 +296,8 @@
           "/home/user/Lancheira/WORKFLOWS/engineering/bug-repair.md"
         ],
         "tool_calls": 0,
-        "discovery_ms": 0.14,
-        "activation_ms": 3.75
+        "discovery_ms": 0.16,
+        "activation_ms": 4.13
       },
       "checks": {
         "discovery_found_engineering": true,
@@ -335,7 +335,7 @@
         "tool.marketing.market-research-tool"
       ],
       "activation2": {
-        "execution_id": "exec.1796649622301.1",
+        "execution_id": "exec.1796654267354.1",
         "requested": [
           "agent.marketing.copywriter"
         ],
@@ -367,7 +367,7 @@
           }
         ],
         "duplicates_prevented": 0,
-        "elapsed_ms": 3.96,
+        "elapsed_ms": 2.43,
         "active_total": 4
       },
       "checks": {
@@ -504,7 +504,7 @@
         ]
       },
       "activation": {
-        "execution_id": "exec.1796649622370.1",
+        "execution_id": "exec.1796654267414.1",
         "requested": [
           "agent.marketing.copywriter",
           "agent.engineering.developer"
@@ -548,7 +548,7 @@
         ],
         "conditional_skipped": [],
         "duplicates_prevented": 2,
-        "elapsed_ms": 3.36,
+        "elapsed_ms": 5.23,
         "active_total": 6
       },
       "checks": {

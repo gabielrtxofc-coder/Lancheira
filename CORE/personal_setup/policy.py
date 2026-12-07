@@ -472,6 +472,10 @@ class ReceiptLedger:
         #: reasons from here.  Nothing the caller sends can override it.
         self._payloads: dict[str, tuple[Any, ...]] = {}
         self._consumed: dict[str, str] = {}
+        #: Tokens currently claimed by an in-flight selection.  A claim is taken
+        #: atomically *before* selection runs and released on failure, so two
+        #: concurrent selections can never both proceed on one receipt.
+        self._claimed: dict[str, str] = {}
         self.issued = 0
         self.consumed = 0
         self.rejected_forged = 0
@@ -578,6 +582,7 @@ class ReceiptLedger:
                 self.rejected_expired += 1
                 self._receipts.pop(token, None)
                 self._payloads.pop(token, None)
+                self._claimed.pop(token, None)
                 raise ReceiptError(
                     "Discovery receipt has expired; run discovery again.",
                     details={"detail_code": "RECEIPT_EXPIRED"},
@@ -594,6 +599,45 @@ class ReceiptLedger:
                 self.consumed += 1
         return receipt
 
+    def claim(self, token: str, *, execution_id: str, session_id: str) -> DiscoveryReceipt:
+        """Atomically take ownership of a receipt for one selection.
+
+        Validates the receipt and, in the *same* critical section, marks it as
+        claimed.  This closes the window between "receipt is valid" and "receipt
+        has been used": the check and the state change are one operation.
+
+        The claim is released by :meth:`release` if the selection fails, so a
+        failed attempt does not consume the receipt.
+        """
+        receipt = self.verify(
+            token, execution_id=execution_id, session_id=session_id, consume=False
+        )
+        with self._lock:
+            # Re-check under the lock: another thread may have claimed or
+            # consumed it between verify() returning and this acquisition.
+            if token in self._consumed:
+                self.rejected_replayed += 1
+                raise ReceiptError(
+                    "Discovery receipt has already been used to produce a selection.",
+                    details={"detail_code": "RECEIPT_REPLAYED",
+                             "consumed_by": self._consumed[token]},
+                )
+            holder = self._claimed.get(token)
+            if holder is not None:
+                self.rejected_replayed += 1
+                raise ReceiptError(
+                    "Discovery receipt is being used by another selection right now. "
+                    "A receipt supports exactly one selection.",
+                    details={"detail_code": "RECEIPT_IN_USE", "execution_id": holder},
+                )
+            self._claimed[token] = execution_id
+        return receipt
+
+    def release(self, token: str) -> None:
+        """Release a claim after a failed selection, leaving the receipt usable."""
+        with self._lock:
+            self._claimed.pop(token, None)
+
     def mark_consumed(self, token: str, execution_id: str) -> None:
         """Consume a receipt after a successful selection.
 
@@ -606,6 +650,7 @@ class ReceiptLedger:
                 return
             self._consumed[token] = execution_id
             self._payloads.pop(token, None)
+            self._claimed.pop(token, None)
             self.consumed += 1
 
     def revoke_execution(self, execution_id: str) -> int:
@@ -615,6 +660,7 @@ class ReceiptLedger:
             for token in doomed:
                 self._receipts.pop(token, None)
                 self._payloads.pop(token, None)
+                self._claimed.pop(token, None)
             return len(doomed)
 
     def stats(self) -> dict[str, int]:
@@ -622,6 +668,7 @@ class ReceiptLedger:
             return {
                 "outstanding": len(self._receipts),
                 "payloads": len(self._payloads),
+                "claimed": len(self._claimed),
                 "issued": self.issued,
                 "consumed": self.consumed,
                 "rejected_forged": self.rejected_forged,

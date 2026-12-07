@@ -171,7 +171,31 @@ Returns `selection.selected[]` (with reasons and permissions), `selection.reject
 The agent may pass a subset of candidates (its own judgement) or all of them.
 Anything it omits is simply not selected. Selection never bypasses discovery.
 
-Refuses: empty candidate list (`EMPTY_SELECTION`).
+**What `candidate_ids` may be.** One rule covers every spelling:
+
+| you send | means | result |
+|---|---|---|
+| `candidate_ids: [...]` (non-empty) | select from exactly these | only the ids that discovery presented survive; the rest come back in `not_presented` |
+| `candidate_ids: []` | a request to select nothing | refused, `EMPTY_SELECTION`; the receipt is untouched |
+| ids absent from the schema call | not a valid `ps_select` call | `INVALID_PARAMS` |
+
+An empty list is never read as "everything": that would turn a caller mistake into
+a wider selection than was asked for. In the library the same rule applies to
+`select(ids=[])`, `select(requested=[])` and `select([], receipt)`.
+
+**One selection per receipt.** The claim is taken atomically *before* any selection
+work and released if the selection fails, so a receipt never backs two selections:
+
+- a second attempt while one is in flight is refused with `RECEIPT_IN_USE`;
+- an attempt after a successful one is refused with `RECEIPT_REPLAYED`;
+- a **failed** attempt (permission denial, malformed argument, internal error) or a
+  **zero-result** attempt (filters excluded everything) releases the claim — the
+  discovery stays usable. This is deliberate: a caller that made a mistake, or
+  whose filter matched nothing, has not obtained a selection and must be able to
+  retry without re-running discovery.
+
+Refuses: `EMPTY_SELECTION`, `RECEIPT_IN_USE`, `RECEIPT_REPLAYED`,
+`CANDIDATE_NOT_DISCOVERED`.
 
 ### Step 6 — `ps_plan`
 
@@ -344,8 +368,8 @@ parameter for supplying type/category/score yourself; the schema rejects
 unknown properties (`INVALID_PARAMS`).
 
 Refusals: `RECEIPT_REQUIRED`, `RECEIPT_UNKNOWN`, `RECEIPT_WRONG_EXECUTION`,
-`RECEIPT_WRONG_SESSION`, `RECEIPT_EXPIRED`, `RECEIPT_REPLAYED`,
-`CANDIDATE_NOT_DISCOVERED`, `RECEIPT_NO_PAYLOAD`.
+`RECEIPT_WRONG_SESSION`, `RECEIPT_EXPIRED`, `RECEIPT_REPLAYED`, `RECEIPT_IN_USE`,
+`CANDIDATE_NOT_DISCOVERED`, `RECEIPT_NO_PAYLOAD`, `EMPTY_SELECTION`.
 
 ## 3. Error contract
 
@@ -358,7 +382,7 @@ parsing prose.
 | `SCOPE_VIOLATION` | operation outside the active scope | do not retry; the component is not active |
 | `PERMISSION_DENIED` | permission missing or consent absent | ask the host for a wider profile, or pick another component |
 | `AUTHORITY_VIOLATION` | the request tried to *create* authority, not use it | do not retry; the host must grant it explicitly |
-| `RECEIPT_INVALID` | discovery receipt missing, forged, expired or replayed | re-run `ps_discover`; never reuse a receipt |
+| `RECEIPT_INVALID` | discovery receipt missing, forged, expired, replayed or in use | re-run `ps_discover`; never reuse a receipt. `RECEIPT_IN_USE` is the one case where retrying the *same* receipt may succeed once the other selection finishes or fails |
 | `COMPONENT_UNAVAILABLE` | component status is disabled/deprecated/archived | choose another component; do not retry |
 | `DEPENDENCY_ERROR` | resolution failed | inspect `details.detail_code`; fix the declaration or the request |
 | `EXECUTION_CLOSED` | scope is sealed | start a new execution |
@@ -376,8 +400,8 @@ parsing prose.
 `GRANT_NOT_AUTHORISED`, `GRANT_EXCEEDS_AUTHORITY`, `POLICY_AMBIGUOUS`,
 `POLICY_INCONSISTENT`, `RECEIPT_REQUIRED`, `RECEIPT_UNKNOWN`,
 `RECEIPT_WRONG_EXECUTION`, `RECEIPT_WRONG_SESSION`, `RECEIPT_EXPIRED`,
-`RECEIPT_REPLAYED`, `CANDIDATE_NOT_DISCOVERED`, `RECEIPT_NO_PAYLOAD`,
-`SELECTION_MODE_AMBIGUOUS`,
+`RECEIPT_REPLAYED`, `RECEIPT_IN_USE`, `CANDIDATE_NOT_DISCOVERED`,
+`RECEIPT_NO_PAYLOAD`, `SELECTION_MODE_AMBIGUOUS`, `EMPTY_SELECTION`,
 `DEPENDENCY_MISSING`, `DEPENDENCY_CYCLE`, `DEPENDENCY_SPEC_CONFLICT`,
 `DEPENDENCY_PERMISSION_BLOCKED`, `REGISTRY_DRIFT`.
 

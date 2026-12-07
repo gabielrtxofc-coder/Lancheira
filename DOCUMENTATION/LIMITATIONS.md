@@ -250,6 +250,22 @@ selecionar acumularia payloads até o TTL de 900 s expirá-los.
 Fase 2, com um teto de recibos pendentes por sessão. Não é um limite de
 segurança — o payload é cópia e não é acessível ao agente.
 
+### 9.2.3 A garantia de uso único é por processo
+
+**Significado.** O `ReceiptLedger` usa um `threading.Lock`: o claim de um recibo
+(verificar e marcar na mesma seção crítica) é atômico **entre threads do mesmo
+processo**. É o que impede duas seleções de um mesmo recibo, inclusive sob
+concorrência — reproduzido e fechado (§ do relatório, achado A).
+
+**Risco.** Não há coordenação entre *processos*. Dois processos que
+compartilhassem um ledger não existem hoje (o ledger é por sessão, em memória,
+§9.3), mas um host que viesse a compartilhar recibos entre processos precisaria
+fornecer a atomicidade no nível dele. A garantia é: *dentro de um processo, uma
+descoberta sustenta no máximo uma seleção bem-sucedida*.
+
+**Quem resolve.** Nada a fazer na Fase 1. Um host multi-processo usa um processo
+daemon (`mcp --stdio`, §5.1).
+
 ### 9.3 Recibos vivem em memória e não sobrevivem ao processo
 
 **Significado.** O `ReceiptLedger` é por sessão, em memória. É uma decisão de
