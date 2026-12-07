@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from .errors import DependencyError
+from .errors import DependencyError, UnavailableComponentError
 from .permissions import PermissionSet, evaluate_activation
 from .registry import CapabilityRegistry
 from .util import SPEC_VERSION
@@ -49,6 +49,10 @@ class ResolvedNode:
         return out
 
 
+#: Statuses that remove a component from service entirely.
+UNAVAILABLE_STATUSES = frozenset({"disabled", "deprecated", "archived"})
+
+
 @dataclass
 class ResolutionResult:
     order: list[ResolvedNode] = field(default_factory=list)
@@ -59,11 +63,15 @@ class ResolutionResult:
     cycles: list[list[str]] = field(default_factory=list)
     conflicts: list[dict[str, Any]] = field(default_factory=list)
     permission_blocked: list[dict[str, Any]] = field(default_factory=list)
+    unavailable: list[dict[str, Any]] = field(default_factory=list)
     duplicates_prevented: int = 0
 
     @property
     def ok(self) -> bool:
-        return not (self.missing or self.cycles or self.conflicts or self.permission_blocked)
+        return not (
+            self.missing or self.cycles or self.conflicts
+            or self.permission_blocked or self.unavailable
+        )
 
     def ids(self) -> list[str]:
         return [n.id for n in self.order]
@@ -79,6 +87,7 @@ class ResolutionResult:
             "cycles": self.cycles,
             "conflicts": self.conflicts,
             "permission_blocked": self.permission_blocked,
+            "unavailable": self.unavailable,
             "duplicates_prevented": self.duplicates_prevented,
         }
 
@@ -133,6 +142,24 @@ class DependencyResolver:
                     )
                 return
             comp = self.registry.get(cid)
+            # Availability applies however a component is reached: requested by
+            # the caller, or pulled in as a (transitive) dependency.
+            comp_status = str(comp.get("status", "active"))
+            if comp_status in UNAVAILABLE_STATUSES:
+                entry = {
+                    "id": cid,
+                    "required_by": parent,
+                    "kind": kind,
+                    "status": comp_status,
+                    "detail_code": "COMPONENT_DISABLED",
+                }
+                result.unavailable.append(entry)
+                if strict:
+                    raise UnavailableComponentError(
+                        cid, comp_status, operation="dependency resolution",
+                        details={"required_by": parent or "", "kind": kind},
+                    )
+                return
             if permissions is not None:
                 missing_grants, missing_requires = evaluate_activation(comp, permissions)
                 if missing_grants or missing_requires:

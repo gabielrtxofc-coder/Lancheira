@@ -31,6 +31,10 @@ WEIGHTS = {
 }
 
 
+#: Statuses that make a component unavailable to every downstream stage.
+UNAVAILABLE_STATUSES = frozenset({"disabled", "deprecated", "archived"})
+
+
 @dataclass
 class Candidate:
     id: str
@@ -59,9 +63,13 @@ class DiscoveryResult:
     excluded: list[dict[str, Any]]
     elapsed_ms: float
     truncated: bool = False
+    #: Runtime-minted receipt proving this discovery happened.  Populated by
+    #: :meth:`Execution.discover`; ``None`` on raw ``discovery.discover`` calls.
+    discovery_receipt: dict[str, Any] | None = None
+    discovery_receipt_token: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "task": self.task.to_dict(),
             "candidates": [c.to_dict() for c in self.candidates],
             "considered": self.considered,
@@ -70,6 +78,9 @@ class DiscoveryResult:
             "elapsed_ms": round(self.elapsed_ms, 2),
             "truncated": self.truncated,
         }
+        if self.discovery_receipt is not None:
+            out["discovery_receipt"] = self.discovery_receipt
+        return out
 
 
 @dataclass
@@ -103,8 +114,11 @@ def discover(
 
     for comp in registry.all():
         considered += 1
-        if comp.get("status") == "disabled":
-            excluded.append({"id": comp["id"], "reason": "status_disabled"})
+        comp_status = str(comp.get("status", "active"))
+        if comp_status in UNAVAILABLE_STATUSES:
+            excluded.append(
+                {"id": comp["id"], "reason": f"status_{comp_status}", "detail_code": "COMPONENT_DISABLED"}
+            )
             continue
         if allowed_types and comp["type"] not in allowed_types:
             continue
@@ -254,8 +268,15 @@ def select(
         if comp is None:
             rejected.append({"id": cand.id, "reason": "unknown_component"})
             continue
-        if comp.get("status") == "deprecated":
-            rejected.append({"id": cand.id, "reason": "status_deprecated"})
+        cand_status = str(comp.get("status", "active"))
+        if cand_status in UNAVAILABLE_STATUSES:
+            rejected.append(
+                {
+                    "id": cand.id,
+                    "reason": f"status_{cand_status}",
+                    "detail_code": "COMPONENT_DISABLED",
+                }
+            )
             continue
         grants = comp.get("permissions", {}).get("grants", []) or []
         missing = [p for p in grants if not permissions.holds(p)]
@@ -305,6 +326,10 @@ def _dependency_permission_blockers(
     result = resolver.resolve([comp["id"]], permissions=permissions, strict=False)
     blocked = list(result.permission_blocked)
     blocked.extend({"id": m["id"], "reason": "missing_dependency"} for m in result.missing)
+    blocked.extend(
+        {"id": u["id"], "reason": f"dependency_{u.get('status', 'unavailable')}"}
+        for u in result.unavailable
+    )
     return blocked
 
 

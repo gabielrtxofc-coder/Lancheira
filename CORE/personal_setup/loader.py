@@ -20,7 +20,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .errors import MetadataValidationError, RegistryError, UnknownComponentError
+from .errors import (
+    MetadataValidationError,
+    RegistryError,
+    UnavailableComponentError,
+    UnknownComponentError,
+)
 from .metadata import load_component_file, strip_metadata_block
 from .registry import CapabilityRegistry
 from .util import sha256_file
@@ -126,8 +131,20 @@ class ComponentLoader:
 
     # -- loading ----------------------------------------------------------
 
+    #: Statuses that make a component's bytes unreachable from this runtime.
+    UNAVAILABLE_STATUSES = frozenset({"disabled", "deprecated", "archived"})
+
     def load(self, component_id: str, *, reason: str = "selected") -> LoadedComponent:
         record = self.registry.get(component_id)  # raises UnknownComponentError
+        # The last gate before bytes are read.  Discovery, selection, planning and
+        # activation all check as well; this is the belt-and-braces layer, so a
+        # future call path cannot load a disabled component by forgetting a filter.
+        status = str(record.get("status", "active"))
+        if status in self.UNAVAILABLE_STATUSES:
+            raise UnavailableComponentError(
+                component_id, status, operation=f"load ({reason})",
+                details={"load_reason": reason},
+            )
         if component_id in self.cache:
             cached = self.cache[component_id]
             cached.load_count += 1
