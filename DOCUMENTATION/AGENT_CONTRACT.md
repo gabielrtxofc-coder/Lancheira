@@ -270,11 +270,72 @@ An execution lives **inside the runtime process**. Two ways to keep it alive:
 | Library (`open_session()`) | one process per session; keep the object. |
 | One process per command (e.g. `bin/pspec run`) | the runtime can only do the whole lifecycle in one command; an `execution_id` from a finished process is not reusable. |
 
-If a host insists on spawning one process per call, it must either (a) run
-`bin/pspec mcp --stdio` as a daemon and talk to it, or (b) set
-`PERSONAL_SETUP_ALLOW_UNDISCOVERED_ACTIVATION=1`, which waives the activation
-receipts. The waiver is logged (`contract.receipts_waived`) and is **not**
-recommended: it removes the guarantee that a component was discovered before use.
+**There is no waiver.** A host that spawns one process per call must run
+`bin/pspec mcp --stdio` as a daemon (option a) or perform the whole lifecycle
+inside the single command. Discovery receipts are bound to the execution and
+the session that produced them and cannot be handed to another process, so a
+per-process host simply cannot activate anything it did not discover in that
+same process.
+
+> Earlier revisions of this document described
+> `PERSONAL_SETUP_ALLOW_UNDISCOVERED_ACTIVATION=1` as a supported escape
+> hatch. It was a security defect, not a feature: it disabled the receipt check
+> entirely, so any caller could activate any component by id. It has been
+> removed; see ADR-009.
+
+### 2.2 Authority — who decides permissions
+
+The **host** decides. The agent never does. Concretely:
+
+| Party | Can do | Cannot do |
+|---|---|---|
+| Host (process that calls `open_session`) | create a `HostPolicy`, choose its ceiling, list `grantable`, call `session.grant(...)` | — |
+| Agent (MCP client / model) | request a profile the host allows; narrow the permission list; call tools | add a permission, change the ceiling, widen a profile |
+
+- **Profiles are ceilings.** `ps_start_execution(profile="builder")` asks for
+  builder's *maximum*; the execution receives `builder ∩ host authority`.
+  A profile that the host did not allow fails with `PROFILE_NOT_PERMITTED`.
+- **`permissions` is a request.** Anything outside the profile∩authority
+  ceiling fails with `PERMISSION_CEILING_EXCEEDED` and `outside_ceiling` names
+  exactly what was refused. No execution is created on refusal.
+- **Extra authority has one path:** host code calling
+  `session.grant([...], purpose="...")`. It is bounded by the policy's
+  `grantable` set, journalled as `authority.granted`, and refusals are
+  journalled as `authority.grant_refused`.
+- **Fail-safe default:** a session created with no policy is `restrictive`
+  (`component:read`, `component:activate`, `execution:manage`, `task:intent`)
+  and grants nothing extra.
+
+`ps_describe` returns the policy fingerprint, its ceiling and the effective
+permission set, so an agent can always see the exact bound it is under.
+
+### 2.3 Discovery receipts — why `ps_select` needs one
+
+`ps_discover` is the only way to obtain a selection. It returns a
+`discovery_receipt` object:
+
+```json
+"discovery_receipt": {
+  "receipt": "rcpt_…",
+  "tool": "ps_select",
+  "parameters": {"discovery_receipt": "rcpt_…"},
+  "component_ids": ["agent.marketing.copywriter", "..."],
+  "expires_in_s": 899.4
+}
+```
+
+Pass `parameters` to `ps_select` verbatim. The receipt:
+
+- is minted by the runtime with `secrets`, never accepted from a caller;
+- is bound to the execution **and** session that discovered;
+- covers exactly the ids that discovery presented — `candidate_ids` is a
+  filter over that set, never a source of new ids;
+- is single-use (one discovery supports one selection) and expires (900 s);
+- is revoked when the execution closes.
+
+Refusals: `RECEIPT_REQUIRED`, `RECEIPT_UNKNOWN`, `RECEIPT_WRONG_EXECUTION`,
+`RECEIPT_WRONG_SESSION`, `RECEIPT_EXPIRED`, `RECEIPT_REPLAYED`,
+`CANDIDATE_NOT_DISCOVERED`.
 
 ## 3. Error contract
 
@@ -286,6 +347,9 @@ parsing prose.
 |---|---|---|
 | `SCOPE_VIOLATION` | operation outside the active scope | do not retry; the component is not active |
 | `PERMISSION_DENIED` | permission missing or consent absent | ask the host for a wider profile, or pick another component |
+| `AUTHORITY_VIOLATION` | the request tried to *create* authority, not use it | do not retry; the host must grant it explicitly |
+| `RECEIPT_INVALID` | discovery receipt missing, forged, expired or replayed | re-run `ps_discover`; never reuse a receipt |
+| `COMPONENT_UNAVAILABLE` | component status is disabled/deprecated/archived | choose another component; do not retry |
 | `DEPENDENCY_ERROR` | resolution failed | inspect `details.detail_code`; fix the declaration or the request |
 | `EXECUTION_CLOSED` | scope is sealed | start a new execution |
 | `UNKNOWN_COMPONENT` | id not registered | re-run `ps_registry_query` |
@@ -296,8 +360,13 @@ parsing prose.
 
 `detail_code` values: `COMPONENT_NOT_ACTIVE`, `UNKNOWN_COMPONENT`,
 `MISSING_GRANTS`, `CONSENT_REQUIRED`, `PERMISSION_NOT_HELD`,
-`ACTIVATION_WITHOUT_DISCOVERY`, `TOOL_NOT_AVAILABLE`, `TOOL_INVALID_ARGUMENTS`,
-`TOOL_PERMISSION_UNDECLARED`, `TOOL_HANDLER_MISSING`, `TOOL_EXECUTION_FAILED`,
+`ACTIVATION_WITHOUT_DISCOVERY`, `COMPONENT_DISABLED`, `TOOL_NOT_AVAILABLE`,
+`TOOL_INVALID_ARGUMENTS`, `TOOL_PERMISSION_UNDECLARED`, `TOOL_HANDLER_MISSING`,
+`TOOL_EXECUTION_FAILED`, `PERMISSION_CEILING_EXCEEDED`, `PROFILE_NOT_PERMITTED`,
+`GRANT_NOT_AUTHORISED`, `GRANT_EXCEEDS_AUTHORITY`, `POLICY_AMBIGUOUS`,
+`POLICY_INCONSISTENT`, `RECEIPT_REQUIRED`, `RECEIPT_UNKNOWN`,
+`RECEIPT_WRONG_EXECUTION`, `RECEIPT_WRONG_SESSION`, `RECEIPT_EXPIRED`,
+`RECEIPT_REPLAYED`, `CANDIDATE_NOT_DISCOVERED`,
 `DEPENDENCY_MISSING`, `DEPENDENCY_CYCLE`, `DEPENDENCY_SPEC_CONFLICT`,
 `DEPENDENCY_PERMISSION_BLOCKED`, `REGISTRY_DRIFT`.
 

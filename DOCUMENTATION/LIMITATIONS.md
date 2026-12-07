@@ -124,10 +124,16 @@ runtime. Consequência real:
 - `bin/pspec run` faz o ciclo completo em um comando e fecha a execução ao final;
 - invocações separadas de `bin/pspec` **não compartilham** `execution_id`.
 
-Saídas documentadas no contrato: manter um processo stdio de longa duração, usar
-a biblioteca em um processo só, ou optar explicitamente pela renúncia de receipts
-via `PERSONAL_SETUP_ALLOW_UNDISCOVERED_ACTIVATION=1` (registrada no journal).
-A renúncia não é recomendada porque remove a garantia "descoberta antes do uso".
+Saída suportada: manter um processo stdio de longa duração (`bin/pspec mcp
+--stdio`) ou usar a biblioteca em um processo só.
+
+**Não existe renúncia.** Revisões anteriores documentavam
+`PERSONAL_SETUP_ALLOW_UNDISCOVERED_ACTIVATION=1` como escotilha de escape para
+hosts que nascem por chamada. Era um defeito de segurança disfarçado de opção:
+desligava a verificação de recibos por completo. Foi removida (ADR-009). Um host
+que insiste em um processo por chamada simplesmente não consegue ativar o que não
+descobriu ali — isso é a garantia operando.
+
 Persistir escopos em disco não foi implementado: exigiria serializar estado de
 execução e traria risco de escopo revivido, o que é pior que a limitação.
 
@@ -176,13 +182,117 @@ formato estável.
 
 ---
 
-## 9. Resumo: imposto × dependente do host
+## 9. Limites do modelo de autoridade (após a remediação)
+
+A auditoria independente apontou três falhas, todas corrigidas e cobertas por
+`TESTS/test_security_adversarial.py`. O que segue **não** está corrigido, porque
+não é corrigível nesta camada. Cada linha declara o significado, o risco e quem
+precisa resolver.
+
+### 9.1 O runtime não protege o host contra si mesmo
+
+**Significado.** `HostPolicy` é criada pelo host. Se o host criar
+`HostPolicy.from_profile("operator", extra_authority=["secret:read"])` e entregar
+ao agente, o agente tem `secret:read`. O runtime não tem base para dizer não.
+
+**Risco.** Um host mal configurado contorna toda a hierarquia. O sintoma será
+um `authority.granted` no journal e um teto largo em `ps_describe` — visível,
+mas não impedido.
+
+**Quem resolve.** O host. O runtime oferece os meios de auditoria (fingerprint,
+journal de concessões, teto exposto); a decisão de confiar é dele.
+
+### 9.2 A autoridade é do processo, não do usuário final
+
+**Significado.** Uma sessão `PersonalSetupSession` tem uma política. Dois
+agentes falando com a mesma sessão compartilham teto. Não há identidade por
+agente/cliente na Fase 1 — `CallerIdentity` é informativo e não autenticado
+(`session.caller.extra` é livre).
+
+**Risco.** Em um host que multiplexa vários agentes numa sessão, um agente pode
+herdar permissões concedidas para outro. Um agente também pode *afirmar* ser
+outro preenchendo `CallerIdentity`; nada valida.
+
+**Quem resolve.** O host: uma sessão por agente, ou uma camada de identidade
+(Fase 2+). O journal permite correlacionar, mas não impede.
+
+### 9.3 Recibos vivem em memória e não sobrevivem ao processo
+
+**Significado.** O `ReceiptLedger` é por sessão, em memória. É uma decisão de
+projeto (ADR-009): persistir recibos os tornaria reutilizáveis entre processos,
+que é justamente o furo fechado.
+
+**Risco.** Nenhum de segurança. O custo é operacional: um host por processo não
+consegue ativar. Documentado em §5.1.
+
+**Quem resolve.** O host, escolhendo `mcp --stdio` como daemon.
+
+### 9.4 Um agente com shell/FS próprio não é contido
+
+**Significado.** Este é o §1 aplicado a permissões: se o processo do agente tem
+`shell:execute` do sistema operacional — não a permissão do runtime, o shell de
+verdade — ele pode `cat` qualquer componente, ignorando descoberta, seleção e
+recibos.
+
+**Risco.** Todo o modelo é sobre a **superfície do runtime**. Não é sandbox.
+
+**Quem resolve.** Sandbox do host (contêiner, seccomp, montagem restrita). Ver
+§1 para o detalhamento de isolamento lógico × de SO.
+
+### 9.5 Mudar status exige rebuild do índice
+
+**Significado.** A disponibilidade é lida do índice, e `call_tool` revalida a
+cada invocação — por isso "desabilitado depois de ativado" é pego (testado em
+`test_disabling_after_activation_stops_tool_invocation`, que faz rebuild e
+confirma `COMPONENT_DISABLED`). Mas editar o arquivo **sem** rebuild é pego
+antes: o hash diverge e a sessão falha fechada com `REGISTRY_ERROR` já na
+abertura (verificado). O código será `REGISTRY_ERROR`, não `COMPONENT_DISABLED`.
+
+**Risco.** Nenhum de segurança (falha fechada nos dois caminhos). O risco é
+operacional: automação que trate `REGISTRY_ERROR` como transitório vai
+re-tentar em vez de rodar `registry build`.
+
+**Quem resolve.** Operação: `bin/pspec registry build` faz parte de mudar
+status — o índice versionado é a fonte de verdade (ADR-002). Fase 2+: invalidar
+por watcher, se isso vier a doer.
+
+### 9.6 Não há revogação de sessão em andamento
+
+**Significado.** `session.grant()` adiciona; não existe `session.revoke()`, e
+fechar a execução não reduz a autoridade da sessão.
+
+**Risco.** Uma concessão feita para uma tarefa continua valendo para execuções
+seguintes naquela sessão. O teto não volta a encolher sozinho.
+
+**Quem resolve.** O host, criando uma nova sessão para escopo menor. Revogação
+com estado por execução é Fase 2+; o requisito desta fase era impedir que o
+*agente* criasse autoridade, não implementar ciclo de vida completo.
+
+### 9.7 A CLI é um host de confiança local
+
+**Significado.** `bin/pspec` constrói uma política com teto `operator` e permite
+`--grant` para o que é `grantable` (permissões fora do `default`).
+
+**Risco.** Quem executa a CLI já tem shell local; a CLI não é uma fronteira de
+segurança contra o usuário que a invoca. É uma superfície consistente, não um
+sandbox.
+
+**Quem resolve.** Nada a resolver: é o modelo correto para uma ferramenta local.
+Documentado para que ninguém trate `--grant` como controle de acesso.
+
+---
+
+## 10. Resumo: imposto × dependente do host
 
 | Propriedade | Runtime impõe | Depende do host |
 |---|---|---|
 | Não entregar instruções de componente inativo | ✅ via API | ❌ se o agente lê o FS direto |
 | Não ativar sem permissão | ✅ | — |
-| Não ativar sem descoberta (MCP) | ✅ receipts | — |
+| Não **conceder** permissão a si mesmo | ✅ (policy ∩ authority) | host define o teto |
+| Não ativar sem descoberta | ✅ recibos verificáveis (MCP + biblioteca) | — |
+| Recibo não reutilizável entre execuções/sessões | ✅ (escopo + consumo único) | — |
+| Componente indisponível (disabled/deprecated) | ✅ select/resolve/plan/load/execute | status correto no índice |
+| Isolar agentes distintos entre si | ❌ | ✅ sessão por agente |
 | Resolver dependências | ✅ | — |
 | Não carregar categoria inteira | ✅ (não existe API) | ❌ se o agente usa `cat`/`grep` |
 | Registrar recusas | ✅ | — |

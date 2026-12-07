@@ -13,6 +13,8 @@ escondido no código ou em conversas.
 | [005](ADR-005-jsonl-append-only-journal.md) | Journal JSONL append-only com redação | aceita |
 | [006](ADR-006-logical-isolation-boundary.md) | Isolamento lógico com fronteira declarada | aceita |
 | [007](ADR-007-mcp-facade-as-contract.md) | Fachada MCP como contrato independente de fornecedor | aceita |
+| [008](ADR-008-host-authority-policy.md) | Autoridade de permissão pertence ao host | aceita |
+| [009](ADR-009-discovery-receipts.md) | Recibos de descoberta com identidade verificável | aceita |
 
 ## Convenção
 

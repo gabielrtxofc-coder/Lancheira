@@ -10,14 +10,14 @@
 ## 0. Sumário executivo
 
 A Fase 1 está concluída e verificada. Todos os treze componentes exigidos estão
-implementados, os cinco cenários de demonstração passam, e uma suíte de 169 testes
+implementados, os cinco cenários de demonstração passam, e uma suíte de 229 testes
 automatizados cobre os mecanismos centrais com verificação de **efeito**, não
 apenas de ausência de exceção.
 
 | Métrica | Resultado |
 |---|---|
 | Componentes no catálogo | 14 (4 agentes, 3 skills, 2 tools, 2 workflows, 3 regras) |
-| Testes automatizados | **169 / 169 aprovados** |
+| Testes automatizados | **229 / 229 aprovados** |
 | Integridade do registry | `ok`, 0 erros, 0 avisos, 0 drift |
 | Cenários A–E | **5 / 5 aprovados** |
 | Descoberta em escala (1004 componentes) | **9,85 ms** |
@@ -97,8 +97,8 @@ Lancheira/
 ├── RULES/engineering/coding-standards.md
 ├── REGISTRY/index.json + schema/component.v1.schema.json
 ├── RUNTIME/handlers.py + demo-results.json
-├── TESTS/ 10 suítes, 169 testes
-├── DOCUMENTATION/ manual, contrato, padrão, limitações, 7 ADRs, este relatório
+├── TESTS/ 11 suítes, 229 testes
+├── DOCUMENTATION/ manual, contrato, padrão, limitações, 9 ADRs, este relatório
 ├── bin/pspec
 ├── .gitignore
 └── README.md
@@ -187,7 +187,7 @@ corrompida.
 
 ```
 $ python3 -m unittest discover -s TESTS -v
-Ran 169 tests in 2.149s
+Ran 229 tests in 3.7s
 OK
 ```
 
@@ -355,8 +355,8 @@ metadados.
 - ✅ §3.7 contrato vendor-neutral com requisitos mínimos documentados
 - ✅ §4 princípio de seleção seletiva demonstrado nos cenários e nas métricas
 - ✅ §5 cenários A–E funcionais
-- ✅ §6 169 testes com verificação de efeito + métricas
-- ✅ §7 documentação (manual, contrato, padrão, limitações, 7 ADRs, este relatório)
+- ✅ §6 229 testes com verificação de efeito + métricas
+- ✅ §7 documentação (manual, contrato, padrão, limitações, 9 ADRs, este relatório)
 - ✅ §8 restrições respeitadas (14 componentes, sem GUI, sem SaaS, sem pipeline,
   sem dependência de modelo único, sem antecipar Fases 2/3)
 
@@ -392,10 +392,11 @@ real:
 | dynamic loading operacional | `test_loading` 16/16, `read=4/14` |
 | dependências automáticas | `test_resolver` 18/18 + cenários B/C |
 | isolamento com controles verificáveis | `test_isolation` 20/20 + cenário D |
-| escopos e permissões | perfis, grants/requires, receipts, `test_composition` |
+| escopos e permissões | perfis como teto, autoridade do host, recibos, `test_composition` |
 | contrato documentado | `AGENT_CONTRACT.md` + `test_mcp` 19/19 |
+| testes adversariais | `test_security_adversarial` 60/60 |
 | cenários A–E funcionando | `demo all` → 5/5 |
-| testes aprovados | 169/169 |
+| testes aprovados | 229 / 229 |
 | documentação atualizada | manual, contrato, padrão, limitações, ADRs, relatório |
 
 **Ressalva honesta:** o isolamento entregue é o máximo tecnicamente possível
@@ -406,12 +407,69 @@ garantia é forte e testada.
 
 ---
 
+## 9.1 Remediação de segurança (pós-auditoria)
+
+Uma auditoria independente encontrou três falhas na Fase 1. Elas foram
+reproduzidas contra o commit `ddd7914` **antes** da correção, para que o defeito
+fosse fato e não relato.
+
+### O que foi encontrado, e o que aconteceu de fato
+
+| # | Falha | Reprodução no código antigo |
+|---|---|---|
+| 1 | Escalada de permissão | `ps_start_execution(profile="readonly", permissions=[...])` concedeu `['*','code:execute','filesystem:write','network:http','secret:read','shell:execute',...]`; `start_execution(permissions=[...])` concedeu a lista inteira |
+| 2 | Recibos forjáveis | `ps_select(candidate_ids=["agent.marketing.copywriter"])` sem descoberta retornou ok e emitiu recibos; a flag `PERSONAL_SETUP_ALLOW_UNDISCOVERED_ACTIVATION=1` pulava a checagem inteira |
+| 3 | Componente `disabled` inoperante | passou por `select` → `resolver` (como dependência) → `loader.load` → `activate`, e ficou **ativo**: `[skill.t.disabled, skill.t.needs]` |
+
+Causa comum: as decisões de segurança eram tomadas sobre dados que o agente
+fornecia. Permissões eram somadas ao perfil; a "prova" de descoberta era uma
+lista de ids que o agente escolhia; e só uma das cinco camadas filtrava status.
+
+### Correções
+
+- **Autoridade no host** (ADR-008): `HostPolicy` criada pelo host; teto =
+  `profile ∩ authority`; pedido fora do teto recusado sem criar execução;
+  `session.grant()` é o único caminho de concessão, limitado por `grantable`.
+- **Recibos verificáveis** (ADR-009): emitidos com `secrets`, vinculados a
+  execução + sessão + ids apresentados, uso único, TTL, revogados no close.
+  `ps_select` só filtra sobre o que a descoberta apresentou. Waiver removido.
+- **Disponibilidade em profundidade**: discovery, select, resolver, plan,
+  activate, loader, read, import e `call_tool` (revalidado na invocação). Cobre
+  `disabled`, `deprecated` e `archived`.
+
+Correção adicional encontrada ao validar: `Execution.select` reconstruía os
+`Candidate` a partir de ids (`type=""`, `score=0.0`), desligando silenciosamente
+todos os filtros de metadados — o cenário A saltou de 4 para 6 componentes
+ativos. Corrigido preservando os objetos originais; o baseline voltou a 4.
+
+### Verificação
+
+- `test_security_adversarial.py`: **60 testes**, cada ataque acima reproduzido
+  depois transformado em teste. Os três cenários de ataque falham no código
+  antigo (verificado em worktree limpo sobre `ddd7914`), passam no atual.
+- Suíte completa: **229 / 229**. `verify_phase1`: **10 / 10**.
+- Cenários A–E: passam; baseline preservado (A = 4 ativos / 10 ignorados,
+  B = 7 / 7, D = 6/6 bloqueados com 5 eventos de segurança).
+- Clone limpo validado.
+
+### O que continua **não** garantido
+
+Ver `LIMITATIONS.md §9` para o detalhamento com significado, risco e camada
+responsável. Em resumo: o runtime não protege o host contra uma política que o
+próprio host criou permissiva; autoridade é por processo, não por usuário final;
+e um agente com shell/FS do sistema operacional não é contido por nada disso.
+
+**Este relatório não declara aprovação de segurança.** A implementação está
+pronta para re-auditoria; a declaração cabe a quem auditar.
+
+---
+
 ## 10. Reprodução
 
 ```bash
 cd Lancheira
 python3 bin/verify_phase1                   # 10 portões de aceitação (exit 0 = aprovado)
-python3 -m unittest discover -s TESTS -v    # 169 testes
+python3 -m unittest discover -s TESTS -v    # 229 testes
 ./bin/pspec registry validate               # integridade: ok, 0 drift
 ./bin/pspec demo all                        # 5 cenários
 ./bin/pspec discover "Desenvolva uma campanha de anúncios para um produto digital."

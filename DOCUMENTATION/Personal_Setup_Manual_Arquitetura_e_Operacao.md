@@ -356,11 +356,13 @@ Uma `Execution` é a unidade de escopo. Ela contém: task spec, permissões,
 componentes ativos, imports, contadores, timings, recusas e journal.
 
 ```python
-execution = session.start_execution(task, permissions=[...])  # exige execution:manage
-execution.discover()          # metadados
-execution.select(candidates)  # seleção fundamentada
+# O host declara a autoridade; o agente só pode estreitar (ver §8.1.1 e ADR-008).
+session = open_session(root, policy=HostPolicy.restrictive())
+execution = session.start_execution(task)   # exige execution:manage
+found = execution.discover()                # metadados + recibo de descoberta
+execution.select(found)                     # bound à descoberta acima
 execution.plan(ids)           # resolução seca, sem carregar
-execution.activate(ids)       # valida permissões → resolve → carrega
+execution.activate(ids)       # valida disponibilidade + permissões → resolve → carrega
 execution.read(id, section)   # só se ativo
 execution.tool_manifest()     # só tools ativas
 execution.call_tool(name, {}) # exige tools:execute + schema válido + handler
@@ -370,6 +372,47 @@ execution.list_active(detail)
 execution.status() / metrics()
 execution.close(reason)       # revoga tudo e sela o escopo
 ```
+
+### 8.1.1 Autoridade: o host concede, o agente só estreita
+
+A auditoria independente da Fase 1 encontrou escalada de privilégio: as
+permissões efetivas eram `set(profile) | set(permissions)`, ou seja, nasciam
+dentro do argumento que o chamador controla. Duas chamadas concediam qualquer
+coisa:
+
+```
+ps_start_execution(task, profile="readonly", permissions=["shell:execute", ...])
+start_execution(task, permissions=["shell:execute", "secret:read"])
+```
+
+O modelo foi substituído (ADR-008). Hoje:
+
+```
+HostPolicy.authority          ← o host criou; é o teto absoluto
+  └─ profile                  ← teto nomeado (readonly … operator)
+       └─ execution.permissions ← pedido do agente ∩ teto; só estreita
+```
+
+- `session.grant([...], purpose=...)` é o **único** caminho que adiciona
+  autoridade, limitado por `policy.grantable`, e é registrado no journal
+  (`authority.granted` / `authority.grant_refused`).
+- Pedido fora do teto → `PERMISSION_CEILING_EXCEEDED`, e **nenhuma execução é
+  criada**.
+- Sessão sem política → `restrictive` + `grantable` vazio (falha segura).
+- A mesma função de teto vale para biblioteca, CLI e MCP — a paridade é
+  estrutural, não uma convenção.
+
+Detalhes normativos em `DOCUMENTATION/PERMISSION_STANDARD.md`. O que o modelo
+não cobre está em `LIMITATIONS.md §9`.
+
+### 8.1.2 Recibos de descoberta
+
+`ps_select` não aceita mais ids soltos. A descoberta emite um `discovery_receipt`
+gerado com `secrets`, vinculado a execução + sessão + exatamente os ids
+apresentados, de uso único e com TTL. Sem recibo válido não há seleção, e sem
+seleção não há ativação. A flag
+`PERSONAL_SETUP_ALLOW_UNDISCOVERED_ACTIVATION` foi **removida** (ADR-009): ela
+desligava a verificação por completo.
 
 ### 8.2 O que é tecnicamente imposto
 
