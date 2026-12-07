@@ -203,6 +203,7 @@ OK
 | `test_mcp.py` | 19 | 13 ops, params, receipts, closed, perfis, auditoria | OK |
 | `test_journal.py` | 13 | ordem, apêndice, redação, corrupção, lifecycle | OK |
 | `test_cli.py` | 8 | comandos documentados, erros JSON | OK |
+| `test_security_adversarial.py` | 60 | os três achados da auditoria, atacados e bloqueados | OK |
 
 ### 4.1 Cenários de demonstração
 
