@@ -34,6 +34,11 @@ def _json(data) -> None:
     print(json.dumps(data, indent=2, ensure_ascii=False, default=str))
 
 
+def _error(code: str, message: str, **details) -> None:
+    print(json.dumps({"ok": False, "error": {"code": code, "message": message,
+                                             "details": details}}, indent=2))
+
+
 def _session(args, **kwargs):
     from personal_setup.session import PersonalSetupSession
 
@@ -99,17 +104,61 @@ def cmd_discover(args) -> int:
 
 
 def cmd_run(args) -> int:
+    """Run a task from the command line.
+
+    The CLI is a *host*: it owns the authority ceiling.  ``--profile`` selects a
+    ceiling the CLI host allows, ``--permission`` may only narrow within it, and
+    ``--grant`` must name a permission the CLI host has declared grantable.  No
+    flag can exceed the operator ceiling, mirroring the library and MCP rules.
+    """
+    from personal_setup.errors import PersonalSetupError
     from personal_setup.execution import start_execution
+    from personal_setup.permissions import PermissionSet
+    from personal_setup.policy import (
+        PERMISSION_PROFILES,
+        HostPolicy,
+        profile_permissions,
+    )
 
-    from personal_setup.mcp import PERMISSION_PROFILES
+    allowed_profiles = sorted(PERMISSION_PROFILES)
+    if args.profile not in PERMISSION_PROFILES:
+        _error(
+            "UNKNOWN_PROFILE",
+            f"Unknown profile {args.profile!r}; choose one of {allowed_profiles}.",
+        )
+        return 2
 
-    # The CLI is a human-driven surface: it uses the "operator" baseline so a local
-    # run can exercise write-capable components, and --permission can narrow or
-    # extend it. Library/MCP callers choose their own profile explicitly.
-    base = PERMISSION_PROFILES["operator"]
-    perms = sorted(set(base) | set(args.permission or []))
-    session = _session(args, permissions=perms)
-    execution = start_execution(session, args.task, permissions=perms)
+    # The CLI host's ceiling is "operator": the widest profile, minus nothing.
+    grantable = sorted(
+        set(profile_permissions("operator").granted)
+        - set(profile_permissions("default").granted)
+    )
+    policy = HostPolicy(
+        authority=profile_permissions("operator"),
+        default_profile=args.profile,
+        allow_profiles=frozenset(PERMISSION_PROFILES),
+        grantable=PermissionSet.from_iterable(grantable),
+        label="cli-host",
+    )
+    try:
+        session = _session(args, policy=policy)
+        extra: list[str] = []
+        if args.grant:
+            # Explicit host-authorised grant. Still bounded by `grantable`.
+            session.grant(args.grant, purpose="cli --grant")
+            extra = list(args.grant)
+        requested = None
+        if args.permission:
+            requested = sorted(set(args.permission) | set(extra))
+        execution = start_execution(
+            session,
+            args.task,
+            permissions=requested,
+            permissions_profile=args.profile,
+        )
+    except PersonalSetupError as exc:
+        _error(exc.code, exc.message, **exc.details)
+        return 2
     out: dict = {"execution_id": execution.execution_id, "task": execution.task.to_dict()}
     found = execution.discover(limit=args.limit)
     out["discovery"] = {
@@ -234,6 +283,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--activate", nargs="*")
     p.add_argument("--select-types", nargs="*")
     p.add_argument("--permission", action="append")
+    p.add_argument("--profile", default="operator", choices=sorted(
+        ["readonly", "default", "analyst", "builder", "operator"]
+    ))
+    p.add_argument("--grant", action="append")
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("demo", help="run demonstration scenarios")
