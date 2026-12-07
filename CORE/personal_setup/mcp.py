@@ -18,44 +18,23 @@ The facade adds a layer of enforcement on top of the core execution:
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .discovery import Candidate
-from .errors import PersonalSetupError
+from .discovery import Candidate, DiscoveryResult
+from .errors import AuthorityError, ReceiptError, ScopeViolationError, PersonalSetupError
 from .execution import Execution, start_execution
-from .permissions import DEFAULT_EXECUTION_PERMISSIONS
+from .policy import PERMISSION_PROFILES as PROFILE_MAP, HostPolicy
 from .registry import FilterSpec, compact_view
 from .session import PersonalSetupSession, open_session
 from .util import RUNTIME_VERSION, SPEC_VERSION
 
-# Permission profiles let a host grant narrow defaults per role.
+# Permission profiles are *ceilings*, not grants.  Selecting a profile only ever
+# narrows what the host policy already allows; it can never add authority.
+# ``mcp.PERMISSION_PROFILES`` is the single source of truth and is defined in
+# policy.py so the MCP surface, the CLI and the library share it.
 PERMISSION_PROFILES: dict[str, list[str]] = {
-    "default": list(DEFAULT_EXECUTION_PERMISSIONS),
-    "analyst": ["component:read", "execution:manage", "task:intent", "web:search", "data:read"],
-    "builder": [
-        "component:read",
-        "component:activate",
-        "execution:manage",
-        "task:intent",
-        "filesystem:read",
-        "filesystem:write",
-        "tools:execute",
-        "code:execute",
-    ],
-    "operator": [
-        "component:read",
-        "component:activate",
-        "execution:manage",
-        "task:intent",
-        "filesystem:read",
-        "filesystem:write",
-        "network:http",
-        "tools:execute",
-        "shell:execute",
-    ],
-    "readonly": ["component:read", "task:intent"],
+    name: sorted(perms) for name, perms in PROFILE_MAP.items()
 }
 
 
@@ -83,9 +62,28 @@ class Operation:
 
 
 class McpFacade:
-    def __init__(self, session: PersonalSetupSession | None = None, *, root: str | None = None):
-        self.session = session or open_session(root)
-        self.discovery_receipts: dict[str, set[str]] = {}
+    """Agent-facing surface.
+
+    The facade holds *no* authority of its own: every permission decision is
+    delegated to the session's :class:`HostPolicy`, and every selection is bound
+    to a receipt the runtime minted during discovery.  Callers supply ``session``
+    (built by host code with a policy) or ``root`` plus an explicit ``policy``.
+    """
+
+    def __init__(
+        self,
+        session: PersonalSetupSession | None = None,
+        *,
+        root: str | None = None,
+        policy: HostPolicy | None = None,
+    ):
+        if session is None:
+            if policy is not None:
+                session = open_session(root, policy=policy)
+            else:
+                # Fail safe: no host policy supplied means the restrictive default.
+                session = open_session(root)
+        self.session = session
         self.ops: dict[str, Operation] = {}
         self._register_ops()
 
@@ -94,35 +92,18 @@ class McpFacade:
     def _execution(self, execution_id: str) -> Execution:
         return self.session.get_execution(execution_id)
 
-    def _record_receipts(self, execution_id: str, ids: list[str]) -> None:
-        self.discovery_receipts.setdefault(execution_id, set()).update(ids)
-
-    def _require_receipts(self, execution_id: str, ids: list[str]) -> None:
-        # A host that spawns one process per call cannot carry in-memory receipts;
-        # it must opt in explicitly via PERSONAL_SETUP_ALLOW_UNDISCOVERED_ACTIVATION.
-        # The waiver is recorded in the journal so it is never silent.
-        if os.environ.get("PERSONAL_SETUP_ALLOW_UNDISCOVERED_ACTIVATION") == "1":
-            self.session.journal.write(
-                "contract.receipts_waived",
-                execution_id,
-                components=ids,
-                reason="host opted in via PERSONAL_SETUP_ALLOW_UNDISCOVERED_ACTIVATION",
-            )
-            return
-        seen = self.discovery_receipts.get(execution_id, set())
-        missing = [i for i in ids if i not in seen]
-        if missing:
-            from .errors import ScopeViolationError
-
-            raise ScopeViolationError(
-                "Activation refused: these components were not returned by discovery in this session: "
-                f"{missing}. Run ps_discover/ps_select first.",
-                details={
-                    "detail_code": "ACTIVATION_WITHOUT_DISCOVERY",
-                    "execution_id": execution_id,
-                    "missing": missing,
-                },
-            )
+    def _module_permissions(self) -> dict[str, Any]:
+        """The session's authority, for agent introspection (read-only)."""
+        return {
+            "policy": self.session.policy.to_dict(),
+            "session_permissions": self.session.permissions.to_dict(),
+            "profiles": PERMISSION_PROFILES,
+            "note": (
+                "Profiles are ceilings. An execution may narrow them; it can never "
+                "exceed the host policy. Extra permissions require host-side "
+                "policy.grant(...)."
+            ),
+        }
 
     # -- operation registration ------------------------------------------
 
@@ -155,14 +136,15 @@ class McpFacade:
         )
         self._add(
             "ps_discover",
-            "Analyse a task description and return scored capability candidates (metadata only). "
-            "Does not load instructions. Start a task with this.",
+            "Analyse a task description and return scored capability candidates (metadata only) "
+            "plus a discovery_receipt. Does not load instructions. Requires an execution.",
             {
                 "type": "object",
-                "required": ["task"],
+                "required": ["task", "execution_id"],
                 "additionalProperties": False,
                 "properties": {
                     "task": {"type": "string", "minLength": 3},
+                    "execution_id": {"type": "string", "minLength": 1},
                     "capabilities": {"type": "array", "items": {"type": "string"}},
                     "categories": {"type": "array", "items": {"type": "string"}},
                     "intents": {"type": "array", "items": {"type": "string"}},
@@ -193,15 +175,16 @@ class McpFacade:
         )
         self._add(
             "ps_select",
-            "Reduce discovery candidates to a founded selection (permission-aware). Returns the "
-            "selection with reasons and rejections.",
+            "Reduce a discovery's candidates to a founded selection (permission-aware). Pass the "
+            "discovery_receipt returned by ps_discover; ids not in that discovery are rejected.",
             {
                 "type": "object",
-                "required": ["execution_id", "candidate_ids"],
+                "required": ["execution_id", "candidate_ids", "discovery_receipt"],
                 "additionalProperties": False,
                 "properties": {
                     "execution_id": {"type": "string"},
                     "candidate_ids": {"type": "array", "items": {"type": "string"}},
+                    "discovery_receipt": {"type": "string", "minLength": 1},
                     "types": {"type": "array", "items": {"type": "string"}},
                     "categories": {"type": "array", "items": {"type": "string"}},
                     "max_components": {"type": "integer", "minimum": 1, "maximum": 50},
@@ -228,7 +211,8 @@ class McpFacade:
             "ps_activate",
             "Activate components in an execution: verifies permissions, resolves required and "
             "conditional dependencies, and loads only those files. Optional dependencies load "
-            "only when justified. Components must have been discovered first.",
+            "only when justified. Components must have been presented by a completed "
+            "discovery in this execution (ps_discover/ps_select).",
             {
                 "type": "object",
                 "required": ["execution_id", "component_ids"],
@@ -396,6 +380,7 @@ class McpFacade:
                 "personal_setup": info,
                 "session": self.session.describe(),
                 "permission_profiles": PERMISSION_PROFILES,
+                "authority": self._module_permissions(),
                 "tools_available": sorted(self.ops),
             }
         )
@@ -426,6 +411,7 @@ class McpFacade:
     def ps_discover(
         self,
         task: str,
+        execution_id: str = "",
         capabilities: list[str] | None = None,
         categories: list[str] | None = None,
         intents: list[str] | None = None,
@@ -439,9 +425,20 @@ class McpFacade:
             task,
             {"capabilities": capabilities or [], "categories": categories or [], "intents": intents or []},
         )
-        result = discover(self.session.registry, spec, limit=limit, types=types)
+        if not execution_id:
+            raise PersonalSetupError(
+                "EXECUTION_REQUIRED",
+                "ps_discover must be called inside an execution so the discovery can be "
+                "identified and receipted. Call ps_start_execution first.",
+            )
+        execution = self._execution(execution_id)
+        result = execution.discover(
+            text=task, explicit={"capabilities": capabilities or [], "categories": categories or [], "intents": intents or []},
+            limit=limit, types=types,
+        )
         payload = result.to_dict()
-        payload["discovery_ref"] = f"discovery.{result.task.task_id}"
+        payload["execution_id"] = execution_id
+        payload["next"] = "ps_select"
         return _ok(payload)
 
     def ps_start_execution(
@@ -453,16 +450,33 @@ class McpFacade:
         profile: str = "default",
         notes: str = "",
     ) -> dict[str, Any]:
-        base = PERMISSION_PROFILES.get(profile)
-        if base is None:
-            raise PersonalSetupError("UNKNOWN_PROFILE", f"Unknown permission profile {profile!r}.")
+        """Open an execution.
+
+        ``profile`` and ``permissions`` are **requests**, not grants:
+
+        - the profile is a ceiling chosen from those the host allows;
+        - ``permissions`` may only list what is already inside that ceiling;
+        - anything else is refused with ``PERMISSION_CEILING_EXCEEDED`` and the
+          execution is not created.
+
+        There is deliberately no argument that *adds* authority: only host code
+        can do that, through ``session.policy.grant(...)``.
+        """
+        if not self.session.policy.allows_profile(profile):
+            raise AuthorityError(
+                f"Profile {profile!r} is not permitted by this host policy.",
+                details={
+                    "detail_code": "PROFILE_NOT_PERMITTED",
+                    "profile": profile,
+                    "allowed": sorted(self.session.policy.allow_profiles),
+                },
+            )
         extra = list(permissions or [])
-        perms = sorted(set(base) | set(extra))
         execution = start_execution(
             self.session,
             task,
             explicit={"capabilities": capabilities or [], "categories": categories or []},
-            permissions=perms,
+            permissions=None if not extra else extra,
             permissions_profile=profile,
             notes=notes,
         )
@@ -471,6 +485,8 @@ class McpFacade:
                 "execution_id": execution.execution_id,
                 "task": execution.task.to_dict(),
                 "permissions": execution.permissions.to_dict(),
+                "ceiling": sorted(execution.permission_ceiling.granted),
+                "profile": profile,
                 "next": ["ps_discover", "ps_select", "ps_plan", "ps_activate", "ps_read", "ps_close"],
             }
         )
@@ -479,25 +495,65 @@ class McpFacade:
         self,
         execution_id: str,
         candidate_ids: list[str],
+        discovery_receipt: str = "",
         types: list[str] | None = None,
         categories: list[str] | None = None,
         max_components: int = 20,
     ) -> dict[str, Any]:
+        """Select from the candidates a specific discovery produced.
+
+        ``candidate_ids`` is a filter over the receipt's presented set, never a
+        way to introduce a component: an id that discovery did not return is
+        reported in ``unknown_ids``/``not_presented`` and cannot be selected.
+        """
         execution = self._execution(execution_id)
-        candidates = [
-            Candidate(id=cid, type="", category="", score=0.0)
-            for cid in candidate_ids
-            if cid in self.session.registry
-        ]
-        unknown = [cid for cid in candidate_ids if cid not in self.session.registry]
-        result = execution.select(
-            candidates, types=types, categories=categories, max_components=max_components
+        if not discovery_receipt:
+            raise ReceiptError(
+                "ps_select requires 'discovery_receipt' from a ps_discover call in this "
+                "execution. Selecting from raw ids is not supported.",
+                details={"detail_code": "RECEIPT_REQUIRED", "execution_id": execution_id},
+            )
+        receipt = self.session.receipts.verify(
+            discovery_receipt,
+            execution_id=execution_id,
+            session_id=self.session.session_id,
+            consume=False,
         )
-        self._record_receipts(execution_id, [s["id"] for s in result.selected])
+        presented = set(receipt.component_ids)
+        requested = list(candidate_ids or [])
+        not_presented = [cid for cid in requested if cid not in presented]
+        candidates = [
+            Candidate(id=cid, type="", category="", score=0.0) for cid in requested if cid in presented
+        ]
+        if not candidates:
+            raise ReceiptError(
+                "None of the requested ids were presented by that discovery.",
+                details={
+                    "detail_code": "CANDIDATE_NOT_DISCOVERED",
+                    "execution_id": execution_id,
+                    "not_presented": not_presented,
+                    "presented_sample": sorted(presented)[:10],
+                },
+            )
+        if not_presented:
+            self.session.security_log.write(
+                "security.selection_rejected",
+                execution_id,
+                detail_code="CANDIDATE_NOT_DISCOVERED",
+                rejected=not_presented,
+                receipt=discovery_receipt,
+            )
+        result = execution.select(
+            candidates,
+            types=types,
+            categories=categories,
+            max_components=max_components,
+            discovery_receipt=discovery_receipt,
+        )
         return _ok(
             {
                 "selection": result.to_dict(),
-                "unknown_ids": unknown,
+                "not_presented": not_presented,
                 "selected_ids": [s["id"] for s in result.selected],
             }
         )
@@ -514,7 +570,20 @@ class McpFacade:
         include_optional_justified_by: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         execution = self._execution(execution_id)
-        self._require_receipts(execution_id, component_ids)
+        # Activation is bound to a *verified* discovery: the component must have
+        # been presented by a discovery whose receipt this execution consumed.
+        missing = [cid for cid in component_ids if cid not in execution.discovered_components]
+        if missing:
+            raise ScopeViolationError(
+                "Activation refused: these components were not presented by a completed "
+                f"discovery in execution {execution_id}: {missing}. Run ps_discover and "
+                "ps_select first.",
+                details={
+                    "detail_code": "ACTIVATION_WITHOUT_DISCOVERY",
+                    "execution_id": execution_id,
+                    "missing": missing,
+                },
+            )
         summary = execution.activate(
             component_ids, include_optional_justified_by=include_optional_justified_by
         )
