@@ -39,6 +39,9 @@ from typing import Any, Callable
 
 from .discovery import Candidate, DiscoveryResult, discover, select
 from .errors import (
+    AuthorityError,
+    ReceiptError,
+    UnavailableComponentError,
     ExecutionClosedError,
     PermissionDeniedError,
     PersonalSetupError,
@@ -94,8 +97,60 @@ class Execution:
         self.session = session
         self.task = task
         self.execution_id = execution_id or session.new_execution_id()
-        self.permissions = permissions or PermissionSet.from_iterable(session.permissions.granted)
         self.permissions_profile = permissions_profile
+
+        # ------------------------------------------------------------------
+        # Authority: the execution ceiling is derived from the *host policy*,
+        # never from the caller.  ``permissions`` is a request, which may only
+        # narrow what the host already allows.
+        # ------------------------------------------------------------------
+        policy = session.policy
+        if not policy.allows_profile(permissions_profile):
+            raise AuthorityError(
+                f"Profile {permissions_profile!r} is not permitted by this host policy.",
+                details={
+                    "detail_code": "PROFILE_NOT_PERMITTED",
+                    "profile": permissions_profile,
+                    "allowed": sorted(policy.allow_profiles),
+                    "policy": policy.fingerprint,
+                },
+            )
+        # The ceiling is the profile (bounded by the host authority) plus any
+        # permissions the host explicitly granted to this session.
+        ceiling = policy.ceiling_for(
+            permissions_profile, extra=sorted(session.granted_permissions)
+        )
+        if permissions is None:
+            # No explicit request: the profile *is* the request.  A host policy that
+            # does not use profiles (legacy) makes ceiling == authority, so this is
+            # the same set either way.
+            requested = PermissionSet.from_iterable(ceiling.granted)
+        elif isinstance(permissions, PermissionSet):
+            requested = PermissionSet.from_iterable(permissions.granted)
+        else:
+            requested = PermissionSet.from_iterable(permissions)
+        outside = requested.without_covered_by(ceiling)
+        if outside:
+            raise AuthorityError(
+                "Requested execution permissions exceed the host policy ceiling "
+                f"for profile {permissions_profile!r}: {outside}. A host must grant "
+                "them explicitly through policy.grant(...).",
+                details={
+                    "detail_code": "PERMISSION_CEILING_EXCEEDED",
+                    "requested": sorted(requested.granted),
+                    "ceiling": sorted(ceiling.granted),
+                    "outside_ceiling": outside,
+                    "profile": permissions_profile,
+                    "policy": policy.fingerprint,
+                },
+            )
+        self.permission_ceiling = ceiling
+        self.permissions = requested.intersect(ceiling)
+        #: Receipts issued by discovery in this execution (token -> receipt).
+        self._pending_discoveries: dict[str, Any] = {}
+        #: Components presented by a consumed discovery receipt.
+        self.discovered_components: set[str] = set()
+        self.selection_count = 0
         self.notes = notes
         self.closed = False
         self._lock = threading.RLock()
@@ -125,7 +180,9 @@ class Execution:
             self.execution_id,
             task=self.task.to_dict(),
             permissions=sorted(self.permissions.granted),
+            permission_ceiling=sorted(self.permission_ceiling.granted),
             permissions_profile=permissions_profile,
+            policy=policy.fingerprint,
             caller=session.caller.to_dict(),
             notes=notes,
         )
@@ -178,6 +235,36 @@ class Execution:
                 permission=perm,
             )
 
+    UNAVAILABLE_STATUSES = frozenset({"disabled", "deprecated", "archived"})
+
+    def _require_available(self, component_id: str, *, operation: str) -> dict[str, Any]:
+        """Refuse any operation on a component whose status removes it from service.
+
+        Absence from the index is *not* treated as available: a component that
+        was removed (or was never there) is unavailable too, and an operation on
+        it must fail with a clear denial rather than a downstream KeyError.
+        """
+        try:
+            record = self.session.registry.get(component_id)
+        except PersonalSetupError:
+            self._deny(
+                "UNKNOWN_COMPONENT",
+                f"{operation} on {component_id!r} denied: not present in the registry.",
+                operation=operation,
+                component_id=component_id,
+            )
+            raise AssertionError("unreachable")  # _deny always raises
+        status = str(record.get("status", "active"))
+        if status in self.UNAVAILABLE_STATUSES:
+            self._deny(
+                "COMPONENT_DISABLED",
+                f"{operation} on {component_id!r} denied: component status is {status!r}.",
+                operation=operation,
+                component_id=component_id,
+                status=status,
+            )
+        return record
+
     def _require_active(self, component_id: str, *, operation: str) -> ActiveComponent:
         active = self.active.get(component_id)
         if active is None:
@@ -222,6 +309,15 @@ class Execution:
             self.session.registry, spec, limit=limit, min_score=min_score, types=types, category=category
         )
         self.timings["discovery_ms"] = round((time.perf_counter() - started) * 1000, 2)
+        # A discovery is only meaningful if it is identifiable.  The receipt is
+        # minted here, server-side, and bound to this execution+session.
+        receipt = self.session.issue_discovery_receipt(
+            execution_id=self.execution_id,
+            component_ids=[c.id for c in result.candidates],
+            task_id=spec.task_id,
+            discovery_ref=f"discovery.{self.execution_id}.{spec.task_id}.{len(self._pending_discoveries) + 1}",
+        )
+        self._pending_discoveries[receipt.token] = receipt
         self.session.journal.write(
             "task.discovered",
             self.execution_id,
@@ -229,43 +325,163 @@ class Execution:
             considered=result.considered,
             candidates=[c.id for c in result.candidates],
             elapsed_ms=result.elapsed_ms,
+            discovery_receipt=receipt.token,
+            discovery_ref=receipt.discovery_ref,
         )
+        # Attach the receipt so callers can pass it straight to select().
+        result.discovery_receipt = receipt.public()
+        result.discovery_receipt_token = receipt.token
         return result
 
     def select(
         self,
-        candidates: list[Candidate] | list[dict[str, Any]],
+        candidates: list[Candidate] | list[dict[str, Any]] | DiscoveryResult | None = None,
         *,
         ids: list[str] | None = None,
         types: list[str] | None = None,
         categories: list[str] | None = None,
         max_components: int = 20,
+        discovery_receipt: str | None = None,
     ):
+        """Select components presented by a discovery **this execution performed**.
+
+        A selection is valid only when it is backed by a discovery made here:
+
+        - pass the :class:`DiscoveryResult` returned by :meth:`discover` (or its
+          ``.candidates`` plus the receipt token) and the selection is bound to
+          that discovery;
+        - with neither, the execution falls back to its most recent unconsumed
+          discovery — never to a caller-supplied id list;
+        - candidates the discovery did not present are dropped and journalled.
+
+        The backing discovery is consumed by a successful selection, so one
+        discovery supports one selection.  A forged candidate list therefore has
+        no discovery to attach to and is refused outright.
+        """
         self._require_open()
         self._require_permission("component:read", operation="select")
-        if not candidates and (ids is None or not ids):
+
+        if isinstance(candidates, DiscoveryResult):
+            receipt_token = discovery_receipt or candidates.discovery_receipt_token
+            candidates = candidates.candidates
+        else:
+            receipt_token = discovery_receipt
+
+        # Resolve the discovery this selection rests on.
+        if receipt_token:
+            receipt = self.session.receipts.verify(
+                receipt_token,
+                execution_id=self.execution_id,
+                session_id=self.session.session_id,
+                consume=False,
+            )
+        else:
+            receipt = self._latest_pending_discovery()
+            if receipt is None:
+                raise ReceiptError(
+                    "Selection requires a discovery performed in this execution. "
+                    "Call discover() (ps_discover) first; a caller-supplied id list "
+                    "is not a substitute for discovery.",
+                    details={"detail_code": "RECEIPT_REQUIRED",
+                             "execution_id": self.execution_id},
+                )
+
+        presented = set(receipt.component_ids)
+
+        # ``ids`` is now a *filter* over the presented set, never a source of ids.
+        if ids:
+            unknown = [cid for cid in ids if cid not in presented]
+            if unknown:
+                self.session.security_log.write(
+                    "security.selection_rejected",
+                    self.execution_id,
+                    detail_code="CANDIDATE_NOT_DISCOVERED",
+                    rejected=unknown,
+                    receipt=receipt.token,
+                )
+            ids = [cid for cid in ids if cid in presented]
+
+        # Keep the *original* Candidate objects: their type/category/score are what
+        # the selection filters reason about.  Rebuilding them from the id alone
+        # would silently disable those filters.
+        kept: list[Candidate] = []
+        rejected_ids: list[str] = []
+        for c in candidates or []:
+            if isinstance(c, Candidate):
+                cid = c.id
+                original = c
+            else:
+                cid = c.get("id")
+                original = Candidate(
+                    id=cid, type=c.get("type", ""), category=c.get("category", ""),
+                    score=float(c.get("score", 0.0)),
+                )
+            if not cid:
+                continue
+            if cid not in presented:
+                rejected_ids.append(cid)
+                continue
+            kept.append(original)
+        if rejected_ids:
+            self.session.security_log.write(
+                "security.selection_rejected",
+                self.execution_id,
+                detail_code="CANDIDATE_NOT_DISCOVERED",
+                rejected=rejected_ids,
+                receipt=receipt.token,
+            )
+
+        if not kept and not ids:
             raise PersonalSetupError(
                 "EMPTY_SELECTION",
-                "No candidates supplied; run discovery first and pass its candidates.",
-                {"execution_id": self.execution_id},
+                "The discovery presented no candidates that could be selected.",
+                {"execution_id": self.execution_id,
+                 "detail_code": "EMPTY_SELECTION"},
             )
+
         result = select(
             self.session.registry,
-            candidates,
+            kept,
             permissions=self.permissions,
             ids=ids,
             types=types,
             categories=categories,
             max_components=max_components,
         )
+        self.selection_count += 1
+
+        # Consume only after the selection succeeded: a failed validation must not
+        # burn the caller's discovery.
+        self._consume_discovery(receipt)
+        self.discovered_components |= presented
         self.session.journal.write(
             "task.selected",
             self.execution_id,
             selected=[s["id"] for s in result.selected],
             rejected=result.rejected,
             elapsed_ms=result.elapsed_ms,
+            discovery_receipt=receipt.token,
+            discovery_ref=receipt.discovery_ref,
         )
         return result
+
+    # -- discovery bookkeeping -------------------------------------------
+
+    def _latest_pending_discovery(self):
+        """Most recent unconsumed discovery issued to this execution."""
+        pending = [
+            r for r in self._pending_discoveries.values()
+            if r.execution_id == self.execution_id
+            and r.session_id == self.session.session_id
+            and not r.is_expired()
+        ]
+        if not pending:
+            return None
+        return max(pending, key=lambda r: r.issued_at_ns)
+
+    def _consume_discovery(self, receipt) -> None:
+        self._pending_discoveries.pop(receipt.token, None)
+        self.session.receipts.mark_consumed(receipt.token, self.execution_id)
 
     # -- dependency preview ----------------------------------------------
 
@@ -273,6 +489,8 @@ class Execution:
         """Resolve dependencies without loading anything (dry run)."""
         self._require_open()
         self._require_permission("component:read", operation="plan")
+        for cid in component_ids:
+            self._require_available(cid, operation="plan")
         resolver = DependencyResolver(self.session.registry)
         result = resolver.resolve(
             component_ids,
@@ -337,7 +555,11 @@ class Execution:
                     component_id=cid,
                 )
 
-        # permissions first: validate every requested component before touching disk
+        # availability first: a disabled component must not even be permission-checked
+        for cid in unique:
+            self._require_available(cid, operation="activate")
+
+        # permissions next: validate every requested component before touching disk
         for cid in unique:
             comp = registry.get(cid)
             try:
@@ -381,6 +603,7 @@ class Execution:
                     self.counters["components_reused"] += 1
                     self.counters["duplicates_prevented"] += 1
                     continue
+                self._require_available(node.id, operation="activate")
                 loaded = self.loader.load(node.id, reason=node.kind if node.kind != "requested" else reason)
                 active = ActiveComponent(
                     id=node.id,
@@ -462,6 +685,7 @@ class Execution:
         """Return the instructions of an **active** component."""
         self._require_open()
         self._require_permission("component:read", operation="read", component_id=component_id)
+        self._require_available(component_id, operation="read")
         self._require_active(component_id, operation="read")
         loaded = self.loader.load(component_id, reason="read")
         body = loaded.content
@@ -568,6 +792,9 @@ class Execution:
                 errors=errors,
             )
         component_id = manifest["component"]
+        # Availability is re-checked at invocation time: a component disabled after
+        # activation must stop executing immediately.
+        self._require_available(component_id, operation="call_tool")
         comp = self.session.registry.get(component_id)
         if "tools:execute" not in (comp.get("permissions", {}).get("grants") or []):
             self._deny(
@@ -643,6 +870,7 @@ class Execution:
         """
         self._require_open()
         self._require_permission("component:read", operation="import", component_id=component_id)
+        self._require_available(component_id, operation="import")
         self._require_active(component_id, operation="import")
         if component_id in self.imports:
             self.counters["duplicates_prevented"] += 1
@@ -744,8 +972,12 @@ class Execution:
             self.closed = True
             self.active.clear()
             self.imports.clear()
+            self._pending_discoveries.clear()
             self.loader.clear()
             unregister_loader(self.loader)
+            # Receipts must not outlive the execution that produced them.
+            revoked = self.session.receipts.revoke_execution(self.execution_id)
+            summary["receipts_revoked"] = revoked
             self.session.journal.write("execution.closed", self.execution_id, **summary)
             return {**summary, "closed": True}
 
@@ -786,12 +1018,10 @@ def start_execution(
 ) -> Execution:
     analyzer = analyzer or HeuristicTaskAnalyzer()
     spec = analyzer.analyze(task_text, explicit)
-    # An explicit permission list is authoritative for the execution (principle of
-    # least privilege). Without one, the execution inherits the session's set.
-    if permissions is not None:
-        perms = PermissionSet.from_iterable(permissions)
-    else:
-        perms = PermissionSet.from_iterable(session.permissions.granted)
+    # ``permissions`` is a *request* from the caller.  Execution.__init__ intersects
+    # it with the host policy ceiling and raises if it reaches outside; it can never
+    # be used to grant the caller authority the host did not already delegate.
+    perms = PermissionSet.from_iterable(permissions) if permissions is not None else None
     return Execution(
         session,
         spec,

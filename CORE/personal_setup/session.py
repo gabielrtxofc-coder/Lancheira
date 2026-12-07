@@ -21,9 +21,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .errors import PersonalSetupError, RegistryError
+from .errors import AuthorityError, PersonalSetupError, RegistryError
 from .journal import Journal
 from .permissions import DEFAULT_EXECUTION_PERMISSIONS, PermissionSet
+from .policy import HostPolicy, ReceiptLedger
 from .registry import CapabilityRegistry
 from .util import RUNTIME_VERSION, SPEC_VERSION, registry_root_from_any
 
@@ -48,16 +49,59 @@ class PersonalSetupSession:
         *,
         permissions: list[str] | None = None,
         extra_permissions: list[str] | None = None,
+        policy: HostPolicy | None = None,
         journal_root: str | Path | None = None,
         caller: CallerIdentity | None = None,
         offline: bool | None = None,
         verbose: bool = False,
     ):
         self.root = registry_root_from_any(root)
-        self.permissions = PermissionSet.from_iterable(permissions or DEFAULT_EXECUTION_PERMISSIONS)
-        if extra_permissions:
-            for perm in extra_permissions:
-                self.permissions.add(perm)
+        self.session_id = "sess_" + __import__("secrets").token_urlsafe(12)
+        # The host is the authority.  ``policy`` is the only source of permission
+        # grants; ``permissions`` on the session is the *narrowed* effective set.
+        if policy is not None and permissions is not None:
+            raise AuthorityError(
+                "Pass either a host 'policy' or explicit 'permissions', not both.",
+                details={"detail_code": "POLICY_AMBIGUOUS"},
+            )
+        if policy is None:
+            if permissions is None:
+                # No statement from the host: fail safe to the narrowest useful set.
+                policy = HostPolicy.restrictive(label="implicit-restrictive")
+            else:
+                base = PermissionSet.from_iterable(permissions)
+                if extra_permissions:
+                    for perm in extra_permissions:
+                        base.add(perm)
+                policy = HostPolicy.legacy(base)
+        self.policy = policy
+        if permissions is not None:
+            requested = PermissionSet.from_iterable(permissions)
+            if extra_permissions:
+                for perm in extra_permissions:
+                    requested.add(perm)
+            outside = requested.without_covered_by(policy.authority)
+            if outside:
+                raise AuthorityError(
+                    f"Session permissions exceed the host policy authority: {outside}.",
+                    details={
+                        "detail_code": "GRANT_EXCEEDS_AUTHORITY",
+                        "outside_authority": outside,
+                        "policy": policy.fingerprint,
+                    },
+                )
+            # The session is the host's delegation boundary for this process.
+            self.permissions = requested
+        else:
+            # No explicit session permissions: the session spans the whole authority
+            # the host delegated.  Individual executions still start from their
+            # profile's (narrower) ceiling.
+            self.permissions = PermissionSet.from_iterable(policy.authority.granted)
+        self.receipts = ReceiptLedger()
+        # Host grants issued for this session; each one adds to every execution's
+        # ceiling.  Only session.grant() can add here, and it enforces the policy's
+        # grantable set.
+        self.granted_permissions: set[str] = set()
         self.caller = caller or CallerIdentity()
         self.verbose = verbose
         self.offline = (not (Path(self.root) / "REGISTRY" / "index.json").exists()) if offline is None else offline
@@ -68,7 +112,7 @@ class PersonalSetupSession:
         self.journal_dir = journal_dir
         self.journal = Journal(journal_dir / "journal.jsonl")
         self.security_log = Journal(journal_dir / "security.log.jsonl")
-        self.receipts: dict[str, float] = {}
+        self.activation_receipts: dict[str, float] = {}
         self.executed_tool_calls = 0
 
     # -- registry ---------------------------------------------------------
@@ -157,11 +201,51 @@ class PersonalSetupSession:
             ) from None
 
     def register_receipt(self, component_id: str, execution_id: str) -> None:
-        self.receipts[component_id] = time.time()
+        self.activation_receipts[component_id] = time.time()
         self.journal.write("receipt.issued", execution_id, component=component_id)
 
     def has_receipt(self, component_id: str) -> bool:
-        return component_id in self.receipts
+        return component_id in self.activation_receipts
+
+    # -- authority --------------------------------------------------------
+
+    @property
+    def authority(self) -> PermissionSet:
+        """The host policy ceiling, for callers that need to reason about it."""
+        return self.policy.authority
+
+    def grant(self, permissions: list[str], *, purpose: str, execution_id: str = "") -> PermissionSet:
+        """Explicit, host-authorised grant.
+
+        This is the *only* way extra authority enters a session.  It must be
+        called by host code with a stated purpose; the request is checked against
+        the policy's ``grantable`` set and journalled either way.
+        """
+        try:
+            granted = self.policy.grant(
+                permissions, purpose=purpose, execution_id=execution_id
+            )
+        except AuthorityError as exc:
+            self.security_log.write(
+                "authority.grant_refused",
+                execution_id,
+                requested=sorted(set(permissions)),
+                purpose=purpose,
+                detail_code=exc.details.get("detail_code"),
+            )
+            raise
+        self.granted_permissions |= set(granted.granted)
+        self.journal.write(
+            "authority.granted",
+            execution_id,
+            permissions=sorted(granted.granted),
+            purpose=purpose,
+            policy=self.policy.fingerprint,
+        )
+        return granted
+
+    def issue_discovery_receipt(self, **kwargs: Any) -> Any:
+        return self.receipts.issue(session_id=self.session_id, **kwargs)
 
     def stats(self) -> dict[str, Any]:
         reg = self.registry
@@ -203,6 +287,9 @@ class PersonalSetupSession:
                 "secret", "shell", "task", "execution",
             ],
             "default_permissions": sorted(DEFAULT_EXECUTION_PERMISSIONS),
+            "session_id": self.session_id,
+            "authority": self.policy.to_dict(),
+            "effective_permissions": sorted(self.permissions.granted),
         }
 
 
