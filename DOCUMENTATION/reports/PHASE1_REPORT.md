@@ -10,14 +10,14 @@
 ## 0. Sumário executivo
 
 A Fase 1 está concluída e verificada. Todos os treze componentes exigidos estão
-implementados, os cinco cenários de demonstração passam, e uma suíte de 229 testes
+implementados, os cinco cenários de demonstração passam, e uma suíte de 234 testes
 automatizados cobre os mecanismos centrais com verificação de **efeito**, não
 apenas de ausência de exceção.
 
 | Métrica | Resultado |
 |---|---|
 | Componentes no catálogo | 14 (4 agentes, 3 skills, 2 tools, 2 workflows, 3 regras) |
-| Testes automatizados | **229 / 229 aprovados** |
+| Testes automatizados | **234 / 234 aprovados** |
 | Integridade do registry | `ok`, 0 erros, 0 avisos, 0 drift |
 | Cenários A–E | **5 / 5 aprovados** |
 | Descoberta em escala (1004 componentes) | **9,85 ms** |
@@ -97,7 +97,7 @@ Lancheira/
 ├── RULES/engineering/coding-standards.md
 ├── REGISTRY/index.json + schema/component.v1.schema.json
 ├── RUNTIME/handlers.py + demo-results.json
-├── TESTS/ 11 suítes, 229 testes
+├── TESTS/ 11 suítes, 234 testes
 ├── DOCUMENTATION/ manual, contrato, padrão, limitações, 9 ADRs, este relatório
 ├── bin/pspec
 ├── .gitignore
@@ -187,7 +187,7 @@ corrompida.
 
 ```
 $ python3 -m unittest discover -s TESTS -v
-Ran 229 tests in 3.7s
+Ran 234 tests in 3.7s
 OK
 ```
 
@@ -203,7 +203,7 @@ OK
 | `test_mcp.py` | 19 | 13 ops, params, receipts, closed, perfis, auditoria | OK |
 | `test_journal.py` | 13 | ordem, apêndice, redação, corrupção, lifecycle | OK |
 | `test_cli.py` | 8 | comandos documentados, erros JSON | OK |
-| `test_security_adversarial.py` | 60 | os três achados da auditoria, atacados e bloqueados | OK |
+| `test_security_adversarial.py` | 65 | os três achados da auditoria, atacados e bloqueados | OK |
 
 ### 4.1 Cenários de demonstração
 
@@ -356,7 +356,7 @@ metadados.
 - ✅ §3.7 contrato vendor-neutral com requisitos mínimos documentados
 - ✅ §4 princípio de seleção seletiva demonstrado nos cenários e nas métricas
 - ✅ §5 cenários A–E funcionais
-- ✅ §6 229 testes com verificação de efeito + métricas
+- ✅ §6 234 testes com verificação de efeito + métricas
 - ✅ §7 documentação (manual, contrato, padrão, limitações, 9 ADRs, este relatório)
 - ✅ §8 restrições respeitadas (14 componentes, sem GUI, sem SaaS, sem pipeline,
   sem dependência de modelo único, sem antecipar Fases 2/3)
@@ -395,9 +395,9 @@ real:
 | isolamento com controles verificáveis | `test_isolation` 20/20 + cenário D |
 | escopos e permissões | perfis como teto, autoridade do host, recibos, `test_composition` |
 | contrato documentado | `AGENT_CONTRACT.md` + `test_mcp` 19/19 |
-| testes adversariais | `test_security_adversarial` 60/60 |
+| testes adversariais | `test_security_adversarial` 65/65 |
 | cenários A–E funcionando | `demo all` → 5/5 |
-| testes aprovados | 229 / 229 |
+| testes aprovados | 234 / 234 |
 | documentação atualizada | manual, contrato, padrão, limitações, ADRs, relatório |
 
 **Ressalva honesta:** o isolamento entregue é o máximo tecnicamente possível
@@ -443,12 +443,20 @@ Correção adicional encontrada ao validar: `Execution.select` reconstruía os
 todos os filtros de metadados — o cenário A saltou de 4 para 6 componentes
 ativos. Corrigido preservando os objetos originais; o baseline voltou a 4.
 
+Achado adicional da auto-auditoria: `execution.permissions`,
+`execution.permission_ceiling`, `session.policy` e `session.receipts` são
+objetos mutáveis in-process. Verificou-se que **nenhum** deles escapa para a
+superfície do agente: `TestMcpSurfaceIsDataOnly` percorre ciclo completo,
+`ps_describe` e recusas, e falha se um objeto de runtime aparecer numa resposta.
+O limite in-process está declarado em `LIMITATIONS.md §9.2.1` e travado por
+`TestInProcessBoundaryIsDeclared`.
+
 ### Verificação
 
-- `test_security_adversarial.py`: **60 testes**, cada ataque acima reproduzido
+- `test_security_adversarial.py`: **65 testes**, cada ataque acima reproduzido
   depois transformado em teste. Os três cenários de ataque falham no código
   antigo (verificado em worktree limpo sobre `ddd7914`), passam no atual.
-- Suíte completa: **229 / 229**. `verify_phase1`: **10 / 10**.
+- Suíte completa: **234 / 234**. `verify_phase1`: **10 / 10**.
 - Cenários A–E: passam; baseline preservado (A = 4 ativos / 10 ignorados,
   B = 7 / 7, D = 6/6 bloqueados com 5 eventos de segurança).
 - Clone limpo validado.
@@ -470,7 +478,7 @@ pronta para re-auditoria; a declaração cabe a quem auditar.
 ```bash
 cd Lancheira
 python3 bin/verify_phase1                   # 10 portões de aceitação (exit 0 = aprovado)
-python3 -m unittest discover -s TESTS -v    # 229 testes
+python3 -m unittest discover -s TESTS -v    # 234 testes
 ./bin/pspec registry validate               # integridade: ok, 0 drift
 ./bin/pspec demo all                        # 5 cenários
 ./bin/pspec discover "Desenvolva uma campanha de anúncios para um produto digital."

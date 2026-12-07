@@ -11,7 +11,7 @@ escopo com permissões e auditoria.
 
 ```text
 14 componentes disponíveis  →  4 carregados  →  0 de engenharia para uma campanha de marketing
-229 testes automatizados    →  5 cenários de demonstração aprovados
+234 testes automatizados    →  5 cenários de demonstração aprovados
 ```
 
 ## Comece aqui

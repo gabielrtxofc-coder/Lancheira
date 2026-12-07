@@ -216,6 +216,24 @@ outro preenchendo `CallerIdentity`; nada valida.
 **Quem resolve.** O host: uma sessão por agente, ou uma camada de identidade
 (Fase 2+). O journal permite correlacionar, mas não impede.
 
+### 9.2.1 Código in-process pode mutar objetos de imposição
+
+**Significado.** `execution.permissions`, `execution.permission_ceiling`,
+`session.policy` e `session.receipts` são objetos Python vivos. Código que roda
+no mesmo interpretador pode chamar `execution.permissions.add("shell:execute")`,
+substituir `execution.permissions` por outro `PermissionSet`, ou editar o
+registro do ledger. Nada disso passa por uma decisão de segurança.
+
+**Risco.** Nenhum **pela superfície do agente**: o MCP devolve apenas JSON,
+verificado por `TestMcpSurfaceIsDataOnly`, que percorre ciclo completo,
+`ps_describe` e mensagens de erro e falha se um objeto de runtime escapar. Um
+agente que só recebe JSON não tem referência ao objeto para mutar. O risco
+existe para código de host que importe e manipule o runtime diretamente — e
+para esse código não há fronteira, porque ele *é* o host.
+
+**Quem resolve.** O host: não executar código não confiável no processo do
+runtime. Um sandbox de processo por agente (Fase 2+) tornaria isso estrutural.
+
 ### 9.3 Recibos vivem em memória e não sobrevivem ao processo
 
 **Significado.** O `ReceiptLedger` é por sessão, em memória. É uma decisão de

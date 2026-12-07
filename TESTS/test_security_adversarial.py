@@ -772,6 +772,158 @@ class TestDeprecatedIsAlsoUnavailable(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Surface boundary — the agent-facing API must not expose live runtime objects
+# ---------------------------------------------------------------------------
+
+
+class TestMcpSurfaceIsDataOnly(unittest.TestCase):
+    """Every MCP response must be plain JSON.
+
+    This is a security property, not a formatting preference. The runtime
+    enforces authority through objects (HostPolicy, PermissionSet,
+    Execution, ReceiptLedger). If any of those escaped into a tool result, an
+    agent could mutate the enforcement state directly instead of arguing with
+    it — e.g. append to ``execution.permissions`` and bypass the ceiling.
+
+    The facade is the boundary: it receives requests as JSON and must return
+    JSON. Tests below fail if a runtime object ever leaks into a response.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="ps-surface-")
+        self.policy = HostPolicy(
+            authority=profile_permissions("operator"),
+            default_profile="default",
+            allow_profiles=frozenset(PERMISSION_PROFILES),
+            grantable=profile_permissions("operator"),
+            label="surface-host",
+        )
+        self.session = PersonalSetupSession(
+            REPO_ROOT, journal_root=Path(self.tmp.name), policy=self.policy
+        )
+        self.facade = McpFacade(self.session)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _assert_json_only(self, payload, label):
+        leaked: list[tuple[str, str]] = []
+
+        def walk(value, path):
+            if isinstance(value, dict):
+                for k, v in value.items():
+                    walk(v, f"{path}.{k}")
+            elif isinstance(value, (list, tuple)):
+                for i, v in enumerate(value):
+                    walk(v, f"{path}[{i}]")
+            elif isinstance(value, (str, int, float, bool)) or value is None:
+                return
+            else:
+                leaked.append((path, type(value).__name__))
+
+        walk(payload, "$")
+        self.assertEqual(leaked, [], f"{label} leaked runtime objects: {leaked}")
+
+    def test_full_lifecycle_returns_only_json(self):
+        started = self.facade.handle(
+            "ps_start_execution", {"task": MARKETING_TASK, "profile": "default"}
+        )
+        self._assert_json_only(started, "ps_start_execution")
+        eid = started["execution_id"]
+
+        discovered = self.facade.handle(
+            "ps_discover", {"task": MARKETING_TASK, "execution_id": eid}
+        )
+        self._assert_json_only(discovered, "ps_discover")
+        token = discovered["discovery_receipt"]["receipt"]
+
+        selected = self.facade.handle(
+            "ps_select",
+            {"execution_id": eid,
+             "candidate_ids": [c["id"] for c in discovered["candidates"]],
+             "discovery_receipt": token},
+        )
+        self._assert_json_only(selected, "ps_select")
+
+        activated = self.facade.handle(
+            "ps_activate", {"execution_id": eid, "component_ids": ["agent.marketing.copywriter"]}
+        )
+        self._assert_json_only(activated, "ps_activate")
+        self._assert_json_only(
+            self.facade.handle("ps_tools", {"execution_id": eid}), "ps_tools"
+        )
+        self._assert_json_only(
+            self.facade.handle("ps_status", {"execution_id": eid}), "ps_status"
+        )
+        self._assert_json_only(self.facade.handle("ps_describe"), "ps_describe")
+        self._assert_json_only(self.facade.manifest(), "manifest")
+
+    def test_policy_describe_does_not_expose_the_policy_object(self):
+        described = self.facade.handle("ps_describe")
+        authority = described["authority"]
+        # A dict of data, not the HostPolicy instance.
+        self.assertIsInstance(authority, dict)
+        self.assertIsInstance(authority["policy"], dict)
+        self.assertIsInstance(authority["policy"]["fingerprint"], str)
+        self.assertNotIn("HostPolicy", json.dumps(described))
+
+    def test_errors_are_json_only_too(self):
+        eid = self.facade.handle(
+            "ps_start_execution", {"task": MARKETING_TASK, "profile": "default"}
+        )["execution_id"]
+        refused = self.facade.handle(
+            "ps_activate", {"execution_id": eid, "component_ids": ["agent.marketing.copywriter"]}
+        )
+        self.assertFalse(refused["ok"])
+        self._assert_json_only(refused, "ps_activate refusal")
+
+
+class TestInProcessBoundaryIsDeclared(unittest.TestCase):
+    """Documents, and locks in, what the runtime does NOT defend against.
+
+    A caller with direct access to the Python objects can mutate enforcement
+    state. That is out of the threat model (the agent talks to the runtime over
+    the JSON surface, which the test class above proves is data-only). These
+    tests assert the boundary is where the documentation says it is, so that a
+    future change that accidentally shrinks or moves it is noticed.
+    """
+
+    def test_execution_permissions_are_mutable_by_in_process_code(self):
+        tmp = tempfile.TemporaryDirectory(prefix="ps-boundary-")
+        self.addCleanup(tmp.cleanup)
+        session = PersonalSetupSession(REPO_ROOT, journal_root=Path(tmp.name))
+        execution = session.start_execution(MARKETING_TASK)
+        self.assertNotIn("shell:execute", execution.permissions.granted)
+        # In-process code can do this. It is documented as out of scope
+        # (LIMITATIONS.md 9.1/9.2); what is in scope is that no *agent* can,
+        # because MCP responses contain no object references.
+        execution.permissions.add("shell:execute")
+        self.assertIn("shell:execute", execution.permissions.granted)
+
+    def test_the_documented_boundary_matches_the_code(self):
+        """The enforcement objects are reachable in-process — as documented."""
+        from personal_setup.execution import Execution
+        from personal_setup.policy import HostPolicy
+
+        self.assertTrue(callable(HostPolicy.grant))
+        self.assertTrue(callable(Execution.select))
+
+        # On a live instance the enforcement objects are real Python objects...
+        tmp = tempfile.TemporaryDirectory(prefix="ps-boundary2-")
+        self.addCleanup(tmp.cleanup)
+        session = PersonalSetupSession(REPO_ROOT, journal_root=Path(tmp.name))
+        execution = session.start_execution(MARKETING_TASK)
+        self.assertIsInstance(session.policy, HostPolicy)
+        self.assertIsNotNone(execution.permission_ceiling)
+
+        # ...but their serialised form is plain data, so nothing reaches a caller
+        # who only receives what the runtime sends over the wire.
+        described = json.dumps(session.describe())
+        self.assertNotIn("HostPolicy", described)
+        self.assertIsInstance(json.loads(described)["authority"], dict)
+
+
+# ---------------------------------------------------------------------------
 # CLI parity
 # ---------------------------------------------------------------------------
 
