@@ -331,11 +331,21 @@ Pass `parameters` to `ps_select` verbatim. The receipt:
 - covers exactly the ids that discovery presented — `candidate_ids` is a
   filter over that set, never a source of new ids;
 - is single-use (one discovery supports one selection) and expires (900 s);
-- is revoked when the execution closes.
+- is revoked when the execution closes;
+- **carries the discovery payload.** The runtime stores the full candidate set
+  (type, category, score, reasons) alongside the receipt. `candidate_ids` tells
+  the runtime *which* candidates you want; the runtime decides *what they are*.
+
+That last point matters operationally: `types`, `categories`, the relevance
+floor and the weak-match rejection all run on the stored metadata. If you pass
+`candidate_ids` naming a component that discovery scored 1.4 as a category-only
+match, it is still rejected — naming it does not promote it. And there is no
+parameter for supplying type/category/score yourself; the schema rejects
+unknown properties (`INVALID_PARAMS`).
 
 Refusals: `RECEIPT_REQUIRED`, `RECEIPT_UNKNOWN`, `RECEIPT_WRONG_EXECUTION`,
 `RECEIPT_WRONG_SESSION`, `RECEIPT_EXPIRED`, `RECEIPT_REPLAYED`,
-`CANDIDATE_NOT_DISCOVERED`.
+`CANDIDATE_NOT_DISCOVERED`, `RECEIPT_NO_PAYLOAD`.
 
 ## 3. Error contract
 
@@ -366,7 +376,8 @@ parsing prose.
 `GRANT_NOT_AUTHORISED`, `GRANT_EXCEEDS_AUTHORITY`, `POLICY_AMBIGUOUS`,
 `POLICY_INCONSISTENT`, `RECEIPT_REQUIRED`, `RECEIPT_UNKNOWN`,
 `RECEIPT_WRONG_EXECUTION`, `RECEIPT_WRONG_SESSION`, `RECEIPT_EXPIRED`,
-`RECEIPT_REPLAYED`, `CANDIDATE_NOT_DISCOVERED`,
+`RECEIPT_REPLAYED`, `CANDIDATE_NOT_DISCOVERED`, `RECEIPT_NO_PAYLOAD`,
+`SELECTION_MODE_AMBIGUOUS`,
 `DEPENDENCY_MISSING`, `DEPENDENCY_CYCLE`, `DEPENDENCY_SPEC_CONFLICT`,
 `DEPENDENCY_PERMISSION_BLOCKED`, `REGISTRY_DRIFT`.
 

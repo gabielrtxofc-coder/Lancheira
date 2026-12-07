@@ -2,7 +2,7 @@
 
 **Versão:** 1.0 (Fase 1 concluída)
 **Spec:** `1.0.0` · **Runtime:** `0.1.0`
-**Status:** infraestrutura funcional e testada. 234 testes automatizados, 5 cenários de demonstração.
+**Status:** infraestrutura funcional e testada. 268 testes automatizados, 5 cenários de demonstração.
 
 ---
 
@@ -107,7 +107,7 @@ Lancheira/
 ├── RUNTIME/
 │   ├── handlers.py             implementações verificadas das tools
 │   └── demo-results.json       último resultado dos cenários (artefato)
-├── TESTS/                      11 suítes, 234 testes
+├── TESTS/                      11 suítes, 268 testes
 ├── DOCUMENTATION/
 │   ├── AGENT_CONTRACT.md       contrato de integração (vendor-neutral)
 │   ├── METADATA_STANDARD.md    padrão de metadados
@@ -546,7 +546,7 @@ register_tool_handler("minha_tool", lambda args: {"ok": True})
 ```bash
 cd /path/to/Lancheira
 python3 bin/verify_phase1                   # 10 portões de aceitação, exit 0 = tudo ok
-python3 -m unittest discover -s TESTS -v     # 234 testes
+python3 -m unittest discover -s TESTS -v     # 268 testes
 ./bin/pspec selftest                        # equivalente
 ./bin/pspec demo all                        # 5 cenários
 ./bin/pspec registry validate               # integridade do índice
@@ -632,7 +632,7 @@ Manutenção de componentes: ver §10. O manual será mantido na raiz de
 | Escopos e permissões | ✅ grants/requires, perfis, receipts |
 | Contrato documentado | ✅ `AGENT_CONTRACT.md`, MCP + CLI + Python |
 | Cenários A–E | ✅ 5/5 passando |
-| Testes automatizados | ✅ 234/234 |
+| Testes automatizados | ✅ 268/268 |
 | Documentação | ✅ este manual + ADRs + relatório |
 
 **Fase 1 concluída.** Nenhuma funcionalidade da Fase 2 ou 3 foi antecipada.

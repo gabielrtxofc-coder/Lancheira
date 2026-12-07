@@ -15,6 +15,7 @@ escondido no código ou em conversas.
 | [007](ADR-007-mcp-facade-as-contract.md) | Fachada MCP como contrato independente de fornecedor | aceita |
 | [008](ADR-008-host-authority-policy.md) | Autoridade de permissão pertence ao host | aceita |
 | [009](ADR-009-discovery-receipts.md) | Recibos de descoberta com identidade verificável | aceita |
+| [010](ADR-010-discovery-payload-ownership.md) | O payload da descoberta pertence ao runtime | aceita |
 
 ## Convenção
 

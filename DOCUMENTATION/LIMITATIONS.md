@@ -234,6 +234,22 @@ para esse código não há fronteira, porque ele *é* o host.
 **Quem resolve.** O host: não executar código não confiável no processo do
 runtime. Um sandbox de processo por agente (Fase 2+) tornaria isso estrutural.
 
+### 9.2.2 O payload de descoberta é memória do processo
+
+**Significado.** Cada recibo pendente carrega uma cópia dos candidatos que a
+descoberta apresentou (id, tipo, categoria, score, reasons). É o que garante que
+a seleção use os dados originais (ADR-010). O payload é descartado quando o
+recibo é consumido, expira ou a execução fecha.
+
+**Risco.** Memória proporcional a "recibos pendentes × candidatos por
+descoberta". Na escala da Fase 1 (dezenas de componentes, uma descoberta por
+execução) é irrelevante. Um host que dispare milhares de descobertas sem nunca
+selecionar acumularia payloads até o TTL de 900 s expirá-los.
+
+**Quem resolve.** O host, não disparando descobertas que não vai usar; ou a
+Fase 2, com um teto de recibos pendentes por sessão. Não é um limite de
+segurança — o payload é cópia e não é acessível ao agente.
+
 ### 9.3 Recibos vivem em memória e não sobrevivem ao processo
 
 **Significado.** O `ReceiptLedger` é por sessão, em memória. É uma decisão de
@@ -309,6 +325,7 @@ Documentado para que ninguém trate `--grant` como controle de acesso.
 | Não **conceder** permissão a si mesmo | ✅ (policy ∩ authority) | host define o teto |
 | Não ativar sem descoberta | ✅ recibos verificáveis (MCP + biblioteca) | — |
 | Recibo não reutilizável entre execuções/sessões | ✅ (escopo + consumo único) | — |
+| Seleção usa metadados da descoberta, não do agente | ✅ (payload no ledger) | — |
 | Componente indisponível (disabled/deprecated) | ✅ select/resolve/plan/load/execute | status correto no índice |
 | Isolar agentes distintos entre si | ❌ | ✅ sessão por agente |
 | Resolver dependências | ✅ | — |
