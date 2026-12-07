@@ -314,6 +314,10 @@ class Execution:
         receipt = self.session.issue_discovery_receipt(
             execution_id=self.execution_id,
             component_ids=[c.id for c in result.candidates],
+            # The runtime keeps the discovery's own metadata, keyed by the receipt.
+            # Selection reads it from here, so the agent can name candidates but
+            # never describe them.
+            candidates=result.candidates,
             task_id=spec.task_id,
             discovery_ref=f"discovery.{self.execution_id}.{spec.task_id}.{len(self._pending_discoveries) + 1}",
         )
@@ -338,6 +342,7 @@ class Execution:
         candidates: list[Candidate] | list[dict[str, Any]] | DiscoveryResult | None = None,
         *,
         ids: list[str] | None = None,
+        requested: list[str] | None = None,
         types: list[str] | None = None,
         categories: list[str] | None = None,
         max_components: int = 20,
@@ -387,6 +392,33 @@ class Execution:
                 )
 
         presented = set(receipt.component_ids)
+        # Trusted metadata for this discovery, held by the runtime.  Type, category,
+        # score and reasons come from here -- never from the caller's objects and
+        # never from the caller's arguments.
+        trusted: dict[str, Candidate] = {
+            c.id: c for c in self.session.receipts.candidates(receipt.token)
+        }
+        if not trusted:
+            # Two distinct cases, deliberately not conflated:
+            #  * the discovery legitimately found nothing -> there is simply
+            #    nothing to select (EMPTY_SELECTION);
+            #  * the receipt covers candidates but carries no payload (raw API
+            #    use) -> selection must not degrade into "select from bare ids",
+            #    which would silently disable the relevance floor and every
+            #    metadata filter (RECEIPT_NO_PAYLOAD).
+            if not presented:
+                raise PersonalSetupError(
+                    "EMPTY_SELECTION",
+                    "The discovery presented no candidates; there is nothing to select.",
+                    {"execution_id": self.execution_id,
+                     "detail_code": "EMPTY_SELECTION"},
+                )
+            raise ReceiptError(
+                "This discovery receipt carries no candidate payload, so selection "
+                "cannot be founded on discovery metadata. Re-run discovery.",
+                details={"detail_code": "RECEIPT_NO_PAYLOAD",
+                         "execution_id": self.execution_id},
+            )
 
         # ``ids`` is now a *filter* over the presented set, never a source of ids.
         if ids:
@@ -401,27 +433,38 @@ class Execution:
                 )
             ids = [cid for cid in ids if cid in presented]
 
-        # Keep the *original* Candidate objects: their type/category/score are what
-        # the selection filters reason about.  Rebuilding them from the id alone
-        # would silently disable those filters.
+        if requested is not None:
+            unknown = [cid for cid in requested if cid not in presented]
+            if unknown:
+                self.session.security_log.write(
+                    "security.selection_rejected",
+                    self.execution_id,
+                    detail_code="CANDIDATE_NOT_DISCOVERED",
+                    rejected=unknown,
+                    receipt=receipt.token,
+                )
+            requested = [cid for cid in requested if cid in presented]
+
+        # The caller names candidates; the runtime describes them.  Any type,
+        # category or score supplied by the caller is ignored: the entry used for
+        # filtering is the one discovery recorded against this receipt.
         kept: list[Candidate] = []
         rejected_ids: list[str] = []
+        seen: set[str] = set()
         for c in candidates or []:
-            if isinstance(c, Candidate):
-                cid = c.id
-                original = c
-            else:
-                cid = c.get("id")
-                original = Candidate(
-                    id=cid, type=c.get("type", ""), category=c.get("category", ""),
-                    score=float(c.get("score", 0.0)),
-                )
-            if not cid:
+            cid = c.id if isinstance(c, Candidate) else (c or {}).get("id")
+            if not cid or cid in seen:
                 continue
+            seen.add(cid)
             if cid not in presented:
                 rejected_ids.append(cid)
                 continue
-            kept.append(original)
+            authoritative = trusted.get(cid)
+            if authoritative is None:
+                # Presented but absent from the payload: treat as forged.
+                rejected_ids.append(cid)
+                continue
+            kept.append(authoritative)
         if rejected_ids:
             self.session.security_log.write(
                 "security.selection_rejected",
@@ -431,7 +474,15 @@ class Execution:
                 receipt=receipt.token,
             )
 
-        if not kept and not ids:
+        # When the caller names ids instead of supplying candidate objects (the
+        # MCP path), the candidate set *is* the runtime's trusted payload,
+        # restricted to those ids.  It is never rebuilt from the ids alone: the
+        # metadata has to come from discovery.
+        named = list(requested or []) + list(ids or [])
+        if not kept and named:
+            kept = [trusted[cid] for cid in named if cid in trusted]
+
+        if not kept and not ids and requested is None:
             raise PersonalSetupError(
                 "EMPTY_SELECTION",
                 "The discovery presented no candidates that could be selected.",
@@ -444,6 +495,7 @@ class Execution:
             kept,
             permissions=self.permissions,
             ids=ids,
+            requested=requested,
             types=types,
             categories=categories,
             max_components=max_components,

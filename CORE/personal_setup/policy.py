@@ -420,6 +420,40 @@ class DiscoveryReceipt:
 DEFAULT_RECEIPT_TTL_SECONDS = 900.0
 
 
+def _snapshot_candidate(candidate: Any) -> Any:
+    """Copy the fields selection relies on, without importing discovery.
+
+    Accepts a ``Candidate`` or a mapping with the same keys and returns the same
+    kind.  Copying the list/dict members matters: a caller that keeps a reference
+    to its own Candidate must not be able to edit the runtime's copy.
+    """
+    def field_of(name: str, default: Any) -> Any:
+        if isinstance(candidate, dict):
+            return candidate.get(name, default)
+        return getattr(candidate, name, default)
+
+    cid = str(field_of("id", ""))
+    ctype = str(field_of("type", ""))
+    category = str(field_of("category", ""))
+    try:
+        score = float(field_of("score", 0.0))
+    except (TypeError, ValueError):
+        score = 0.0
+    reasons = list(field_of("reasons", []) or [])
+    metadata = dict(field_of("metadata", {}) or {})
+    if isinstance(candidate, dict):
+        return {
+            "id": cid, "type": ctype, "category": category,
+            "score": score, "reasons": reasons, "metadata": metadata,
+        }
+    from .discovery import Candidate
+
+    return Candidate(
+        id=cid, type=ctype, category=category,
+        score=score, reasons=reasons, metadata=metadata,
+    )
+
+
 class ReceiptLedger:
     """Server-side ledger of issued receipts.
 
@@ -432,6 +466,11 @@ class ReceiptLedger:
         self.ttl_seconds = ttl_seconds
         self._lock = threading.Lock()
         self._receipts: dict[str, DiscoveryReceipt] = {}
+        #: Full discovery payload per receipt token.  This is the *only* trusted
+        #: source of candidate metadata for selection: the agent identifies which
+        #: candidates it wants by id, and the runtime supplies type/category/score/
+        #: reasons from here.  Nothing the caller sends can override it.
+        self._payloads: dict[str, tuple[Any, ...]] = {}
         self._consumed: dict[str, str] = {}
         self.issued = 0
         self.consumed = 0
@@ -450,7 +489,14 @@ class ReceiptLedger:
         component_ids: Iterable[str],
         task_id: str,
         discovery_ref: str,
+        candidates: Iterable[Any] | None = None,
     ) -> DiscoveryReceipt:
+        """Mint a receipt and keep the discovery payload it vouches for.
+
+        ``candidates`` are stored as *copies* of the scalar fields that selection
+        reasons about.  Copying is deliberate: later mutation of the caller's
+        Candidate objects must not change what the receipt stands for.
+        """
         ids = tuple(sorted(set(component_ids)))
         now = time.monotonic_ns()
         receipt = DiscoveryReceipt(
@@ -465,8 +511,22 @@ class ReceiptLedger:
         )
         with self._lock:
             self._receipts[receipt.token] = receipt
+            if candidates is not None:
+                self._payloads[receipt.token] = tuple(
+                    _snapshot_candidate(c) for c in candidates
+                )
             self.issued += 1
         return receipt
+
+    def candidates(self, token: str) -> list[Any]:
+        """Trusted candidates for a receipt token (empty if unknown/consumed).
+
+        Returns the runtime's own copies, not the caller's objects, so a caller
+        cannot mutate runtime state through the returned list.
+        """
+        with self._lock:
+            payload = self._payloads.get(token, ())
+        return [_snapshot_candidate(c) for c in payload]
 
     def verify(
         self,
@@ -517,6 +577,7 @@ class ReceiptLedger:
             if receipt.is_expired():
                 self.rejected_expired += 1
                 self._receipts.pop(token, None)
+                self._payloads.pop(token, None)
                 raise ReceiptError(
                     "Discovery receipt has expired; run discovery again.",
                     details={"detail_code": "RECEIPT_EXPIRED"},
@@ -534,12 +595,17 @@ class ReceiptLedger:
         return receipt
 
     def mark_consumed(self, token: str, execution_id: str) -> None:
-        """Consume a receipt after a successful selection."""
+        """Consume a receipt after a successful selection.
+
+        The payload is dropped here: once the discovery has produced its one
+        selection there is nothing legitimate left to do with its candidates.
+        """
         with self._lock:
             receipt = self._receipts.get(token)
             if receipt is None:
                 return
             self._consumed[token] = execution_id
+            self._payloads.pop(token, None)
             self.consumed += 1
 
     def revoke_execution(self, execution_id: str) -> int:
@@ -548,12 +614,14 @@ class ReceiptLedger:
             doomed = [t for t, r in self._receipts.items() if r.execution_id == execution_id]
             for token in doomed:
                 self._receipts.pop(token, None)
+                self._payloads.pop(token, None)
             return len(doomed)
 
     def stats(self) -> dict[str, int]:
         with self._lock:
             return {
                 "outstanding": len(self._receipts),
+                "payloads": len(self._payloads),
                 "issued": self.issued,
                 "consumed": self.consumed,
                 "rejected_forged": self.rejected_forged,

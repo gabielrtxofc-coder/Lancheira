@@ -522,10 +522,13 @@ class McpFacade:
         presented = set(receipt.component_ids)
         requested = list(candidate_ids or [])
         not_presented = [cid for cid in requested if cid not in presented]
-        candidates = [
-            Candidate(id=cid, type="", category="", score=0.0) for cid in requested if cid in presented
-        ]
-        if not candidates:
+        # ``candidate_ids`` is the agent's *choice of ids*, nothing more.  The
+        # runtime supplies type/category/score/reasons from the payload it stored
+        # with this receipt, so the selection filters, the relevance floor and the
+        # weak-match rejection all operate on the original discovery data.  This
+        # method must never construct a Candidate carrying fields of its own.
+        requested = [cid for cid in requested if cid in presented]
+        if not requested:
             raise ReceiptError(
                 "None of the requested ids were presented by that discovery.",
                 details={
@@ -544,7 +547,8 @@ class McpFacade:
                 receipt=discovery_receipt,
             )
         result = execution.select(
-            candidates,
+            None,  # no caller-supplied candidates: select() resolves them by id
+            requested=requested,
             types=types,
             categories=categories,
             max_components=max_components,

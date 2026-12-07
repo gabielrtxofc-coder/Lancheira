@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
+from .errors import PersonalSetupError
 from .permissions import PermissionSet
 from .registry import CapabilityRegistry, FilterSpec, compact_view
 from .task import TaskSpec
@@ -192,6 +193,7 @@ def select(
     *,
     permissions: PermissionSet,
     ids: list[str] | None = None,
+    requested: Iterable[str] | None = None,
     types: Iterable[str] | None = None,
     categories: Iterable[str] | None = None,
     max_components: int = 20,
@@ -199,11 +201,30 @@ def select(
 ) -> SelectionResult:
     """Turn candidates into a founded selection.
 
-    The caller (an agent) may pass ``ids`` to pin an explicit selection; every
-    pinned id must be present in the candidate set — selection cannot bypass
-    discovery, which is itself metadata-only, so this is a bookkeeping rule, not
-    a security boundary.
+    Two ways to narrow the candidate set, with deliberately different semantics:
+
+    ``requested``
+        "consider only these ids".  They are still filtered normally: the type
+        and category filters apply, the relevance floor applies, and a weak
+        (category-only) match is still rejected.  This is what an agent uses
+        when it names the candidates it wants to work with.
+
+    ``ids``
+        "pin exactly these ids".  The caller has made an explicit choice, so the
+        relevance floor and the weak-match rule do not apply.  Still subject to
+        every hard gate: the id must be present in the candidate set, the
+        component must be available, and the caller must hold its permissions
+        and its dependency chain's permissions.
+
+    Neither is a security boundary.  Authorisation lives in :class:`Execution`,
+    which only ever passes candidates that a verified discovery presented.
     """
+    if ids is not None and requested is not None:
+        raise PersonalSetupError(
+            "INVALID_SELECTION",
+            "Pass 'requested' (filtered subset) or 'ids' (explicit pin), not both.",
+            {"detail_code": "SELECTION_MODE_AMBIGUOUS"},
+        )
     start = time.perf_counter()
     cand_list = [
         c if isinstance(c, Candidate) else Candidate(
@@ -222,6 +243,18 @@ def select(
     allowed_types = set(types) if types else None
     allowed_categories = set(categories) if categories else None
 
+    if requested is not None:
+        wanted = set(requested)
+        missing = [i for i in wanted if i not in by_id]
+        for i in missing:
+            rejected.append({"id": i, "reason": "not_in_discovery"})
+        # ``by_id`` stays complete on purpose: the subset is applied to the
+        # iteration below.  Shrinking ``by_id`` here would mark the very ids the
+        # caller selected as "not_in_discovery" on the pin path.
+        requested_ids = wanted & set(by_id)
+    else:
+        requested_ids = None
+
     pinned = set(ids) if ids is not None else set()
     if ids is not None:
         unknown = [i for i in ids if i not in by_id]
@@ -231,9 +264,14 @@ def select(
             if i in by_id:
                 chosen.append(by_id[i])
     else:
-        top_score = max((c.score for c in cand_list), default=0.0)
+        considered = (
+            [by_id[i] for i in by_id if i in requested_ids]
+            if requested_ids is not None
+            else cand_list
+        )
+        top_score = max((c.score for c in considered), default=0.0)
         floor = top_score * min_score_ratio
-        for cand in cand_list:
+        for cand in considered:
             if allowed_types and cand.type not in allowed_types:
                 continue
             if allowed_categories and cand.category not in allowed_categories:
