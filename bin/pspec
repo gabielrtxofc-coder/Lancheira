@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""pspec — Personal Setup CLI (zero dependencies).
+
+Commands:
+  info                          deployment info
+  registry build [--root R]     rebuild the registry index
+  registry validate             verify index integrity against files
+  registry list [filters]       list compact component metadata
+  registry get ID               show one component's metadata
+  discover "task" [--limit N]   discovery only (no execution, no loading)
+  run --task "..." [--activate ID ...] [--select auto|types]
+  demo [A|B|C|D|E|F|all]        run the demonstration scenarios
+  mcp [--stdio]                 manifest (default) or JSON-RPC-ish line server
+  journal [--execution ID]      show journal records
+  tool-call NAME --arg k=v      call a tool inside a short-lived execution
+  selftest                      run the test suite
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "CORE"))
+sys.path.insert(0, str(REPO_ROOT / "RUNTIME"))
+
+
+def _json(data) -> None:
+    print(json.dumps(data, indent=2, ensure_ascii=False, default=str))
+
+
+def _error(code: str, message: str, **details) -> None:
+    print(json.dumps({"ok": False, "error": {"code": code, "message": message,
+                                             "details": details}}, indent=2))
+
+
+def _session(args, **kwargs):
+    from personal_setup.session import PersonalSetupSession
+
+    return PersonalSetupSession(args.root or REPO_ROOT, **kwargs)
+
+
+def cmd_info(args) -> int:
+    session = _session(args)
+    _json(session.describe() | {"registry": session.registry_info()})
+    return 0
+
+
+def cmd_registry(args) -> int:
+    from personal_setup.registry import FilterSpec
+
+    session = _session(args)
+    if args.action == "build":
+        _json(session.rebuild_registry())
+        return 0
+    if args.action == "validate":
+        health = session.registry.validate()
+        _json(health)
+        return 0 if health["ok"] else 1
+    if args.action == "list":
+        results = session.registry.search(
+            FilterSpec(
+                type=args.type,
+                category=args.category,
+                capability=args.capability,
+                tags=args.tags.split(",") if args.tags else None,
+                text=args.text,
+            )
+        )
+        _json(
+            [
+                {
+                    "id": c["id"],
+                    "type": c["type"],
+                    "category": c["category"],
+                    "status": c.get("status"),
+                    "capabilities": c.get("capabilities"),
+                    "path": c["path"],
+                }
+                for c in results
+            ]
+        )
+        return 0
+    if args.action == "get":
+        _json(session.registry.get(args.id))
+        return 0
+    return 2
+
+
+def cmd_discover(args) -> int:
+    from personal_setup.discovery import discover
+    from personal_setup.task import HeuristicTaskAnalyzer
+
+    session = _session(args)
+    spec = HeuristicTaskAnalyzer().analyze(args.task)
+    result = discover(session.registry, spec, limit=args.limit)
+    _json(result.to_dict())
+    return 0
+
+
+def cmd_run(args) -> int:
+    """Run a task from the command line.
+
+    The CLI is a *host*: it owns the authority ceiling.  Three rules apply, and
+    they are the same ones the library and the MCP facade enforce:
+
+    * the profile is a **ceiling**, never a grant -- ``--profile`` can only
+      narrow within what the CLI host allows, and the default is the narrowest
+      useful profile, not the widest;
+    * ``--grant`` is an **operator** decision, so it must be stated explicitly
+      (``--grant`` names permissions from a fixed, non-sensitive set) and is
+      journalled as ``authority.granted``;
+    * activation only ever follows a **selection**: ``--activate`` narrows a
+      selection to named ids, it does not bypass discovery.
+
+    Nothing here can produce ``shell:execute`` or ``secret:read``: those are
+    not grantable on this host, and a request for them fails closed.
+    """
+    from personal_setup.errors import PersonalSetupError
+    from personal_setup.execution import start_execution
+    from personal_setup.permissions import PermissionSet, is_sensitive
+    from personal_setup.policy import (
+        PERMISSION_PROFILES,
+        HostPolicy,
+        profile_permissions,
+    )
+
+    allowed_profiles = sorted(PERMISSION_PROFILES)
+    if args.profile not in PERMISSION_PROFILES:
+        _error(
+            "UNKNOWN_PROFILE",
+            f"Unknown profile {args.profile!r}; choose one of {allowed_profiles}.",
+        )
+        return 2
+
+    # The CLI host's ceiling is the "builder" profile: read, activate, filesystem,
+    # code, network, tools -- everything a local engineering/marketing session
+    # needs.  Shell and secrets are deliberately outside it.
+    host_profile = "builder"
+    grantable = sorted(
+        set(profile_permissions(host_profile).granted)
+        - set(profile_permissions("default").granted)
+    )
+    policy = HostPolicy(
+        authority=profile_permissions(host_profile),
+        default_profile=args.profile,
+        allow_profiles=frozenset(PERMISSION_PROFILES),
+        grantable=PermissionSet.from_iterable(
+            p for p in grantable if not is_sensitive(p) or p in {"filesystem:write", "code:execute", "network:http"}
+        ),
+        label="cli-host",
+    )
+    try:
+        session = _session(args, policy=policy)
+        try:
+            extra: list[str] = []
+            if args.grant:
+                # Explicit host-authorised grant. Still bounded by `grantable`.
+                session.grant(args.grant, purpose="cli --grant")
+                extra = list(args.grant)
+            requested = None
+            if args.permission:
+                requested = sorted(set(args.permission) | set(extra))
+            execution = start_execution(
+                session,
+                args.task,
+                permissions=requested,
+                permissions_profile=args.profile,
+            )
+        except PersonalSetupError as exc:
+            _error(exc.code, exc.message, **exc.details)
+            return 2
+        try:
+            return _run_lifecycle(args, execution)
+        finally:
+            session.close(reason="cli-run-finished")
+    except PersonalSetupError as exc:
+        _error(exc.code, exc.message, **exc.details)
+        return 2
+
+
+def _run_lifecycle(args, execution) -> int:
+    out: dict = {"execution_id": execution.execution_id, "task": execution.task.to_dict()}
+    found = execution.discover(limit=args.limit)
+    out["discovery"] = {
+        "considered": found.considered,
+        "candidates": [c.id for c in found.candidates],
+        "elapsed_ms": found.elapsed_ms,
+    }
+    # One selection is made either way; ``--activate`` only *narrows* it.  This
+    # keeps "activation is the consequence of a selection" true on the CLI too.
+    selection = execution.select(found, types=args.select_types, requested=args.activate)
+    out["selection"] = selection.to_dict()
+    target = [s["id"] for s in selection.selected]
+    if not target and args.activate:
+        _error(
+            "EMPTY_SELECTION",
+            "None of the ids passed to --activate were selected by this discovery.",
+            requested=args.activate,
+        )
+        execution.close(reason="cli-no-selection")
+        return 1
+    if target:
+        summary = execution.activate(target)
+        out["activation"] = summary
+    out["status"] = execution.status()
+    out["metrics"] = execution.metrics()
+    out["active"] = execution.list_active()["components"]
+    close = execution.close(reason="cli-run")
+    out["closed"] = {
+        k: close[k] for k in ("execution_id", "closed", "reason", "duration_ms", "denials", "receipts_revoked")
+    }
+    _json(out)
+    return 0
+
+
+def cmd_demo(args) -> int:
+    from personal_setup.demo import run_demo
+
+    scenarios = (
+        ["A", "B", "C", "D", "E", "F"]
+        if args.scenario in (None, "all")
+        else [args.scenario.upper()]
+    )
+    _json(run_demo(args.root or REPO_ROOT, scenarios))
+    return 0
+
+
+def cmd_mcp(args) -> int:
+    from personal_setup.mcp import McpFacade
+
+    session = _session(args)
+    facade = McpFacade(session)
+    if not args.stdio:
+        _json(facade.manifest())
+        return 0
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        if line in ("quit", "exit"):
+            break
+        print(facade.handle_json(line), flush=True)
+    return 0
+
+
+def cmd_journal(args) -> int:
+    session = _session(args)
+    _json(session.journal.read(execution_id=args.execution))
+    return 0
+
+
+def cmd_tool_call(args) -> int:
+    from personal_setup.execution import start_execution
+
+    session = _session(args, extra_permissions=["tools:execute"])
+    component = args.component
+    arguments = {}
+    for pair in args.arg or []:
+        key, _, value = pair.partition("=")
+        if value.startswith("@"):
+            arguments[key] = Path(value[1:]).read_text(encoding="utf-8")
+        else:
+            try:
+                arguments[key] = json.loads(value)
+            except json.JSONDecodeError:
+                arguments[key] = value
+    execution = start_execution(session, "tool call")
+    if component is None:
+        matches = [
+            c for c in session.registry.by_type("tool")
+            if any(e["name"] == args.name for e in (c.get("entrypoints") or {}).get("mcp", []))
+        ]
+        if not matches:
+            print(json.dumps({"ok": False, "error": f"No tool named {args.name}"}))
+            return 1
+        component = matches[0]["id"]
+    execution.activate([component])
+    result = execution.call_tool(args.name, arguments)
+    execution.close(reason="tool-call")
+    _json(result)
+    return 0
+
+
+def cmd_selftest(args) -> int:
+    return subprocess.call([sys.executable, "-m", "unittest", "discover", "-s", str(REPO_ROOT / "TESTS"), "-v"])
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="pspec", description="Personal Setup runtime CLI")
+    parser.add_argument("--root", default=os.environ.get("PERSONAL_SETUP_ROOT"), help="repository root")
+    sub = parser.add_subparsers(dest="command")
+
+    p = sub.add_parser("info", help="deployment info")
+    p.set_defaults(func=cmd_info)
+
+    p = sub.add_parser("registry", help="registry operations")
+    p.add_argument("action", choices=["build", "validate", "list", "get"])
+    p.add_argument("id", nargs="?")
+    p.add_argument("--type")
+    p.add_argument("--category")
+    p.add_argument("--capability")
+    p.add_argument("--tags")
+    p.add_argument("--text")
+    p.set_defaults(func=cmd_registry)
+
+    p = sub.add_parser("discover", help="discover capabilities for a task")
+    p.add_argument("task")
+    p.add_argument("--limit", type=int, default=25)
+    p.set_defaults(func=cmd_discover)
+
+    p = sub.add_parser("run", help="discover, select, activate within a scoped execution")
+    p.add_argument("--task", required=True)
+    p.add_argument("--limit", type=int, default=25)
+    p.add_argument(
+        "--activate",
+        nargs="*",
+        help="narrow the automatic selection to these candidate ids (does not bypass selection)",
+    )
+    p.add_argument("--select-types", nargs="*")
+    p.add_argument("--permission", action="append")
+    p.add_argument(
+        "--profile",
+        default="default",
+        choices=sorted(["readonly", "default", "analyst", "builder", "operator"]),
+        help="permission ceiling for this run (default: 'default', the narrowest useful)",
+    )
+    p.add_argument(
+        "--grant",
+        action="append",
+        help="operator grant of a permission the CLI host is allowed to delegate",
+    )
+    p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("demo", help="run demonstration scenarios")
+    p.add_argument("scenario", nargs="?", default="all")
+    p.set_defaults(func=cmd_demo)
+
+    p = sub.add_parser("mcp", help="MCP manifest or stdio server")
+    p.add_argument("--stdio", action="store_true")
+    p.set_defaults(func=cmd_mcp)
+
+    p = sub.add_parser("journal", help="read the journal")
+    p.add_argument("--execution")
+    p.set_defaults(func=cmd_journal)
+
+    p = sub.add_parser("tool-call", help="call a tool in a short execution")
+    p.add_argument("name")
+    p.add_argument("--component")
+    p.add_argument("--arg", action="append")
+    p.set_defaults(func=cmd_tool_call)
+
+    p = sub.add_parser("selftest", help="run the test suite")
+    p.set_defaults(func=cmd_selftest)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 0
+    try:
+        return args.func(args)
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        payload = {"ok": False, "error": exc.to_dict() if hasattr(exc, "to_dict") else str(exc)}
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,979 @@
+{
+  "registry_format": 1,
+  "spec_version": "1.0.0",
+  "runtime_version": "0.1.0",
+  "generated_at": "2026-12-09T14:56:49.349Z",
+  "components": [
+    {
+      "spec_version": "1.0.0",
+      "id": "agent.engineering.debugger",
+      "name": "Debugger",
+      "type": "agent",
+      "category": "engineering",
+      "description": "Diagnoses a stack trace or failing test down to root cause, then hands a minimal reproduction to the implementer.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "debugging",
+        "root-cause-analysis",
+        "testing"
+      ],
+      "tags": [
+        "engineering",
+        "debugging",
+        "bugs"
+      ],
+      "keywords": [
+        "bug",
+        "erro",
+        "error",
+        "falha",
+        "traceback",
+        "corrigir",
+        "fix",
+        "debug"
+      ],
+      "skills": [
+        "skill.engineering.ponytail-debugging"
+      ],
+      "tools": [
+        "tool.engineering.code-analysis-tool"
+      ],
+      "dependencies": [
+        {
+          "id": "skill.engineering.ponytail-debugging",
+          "kind": "required",
+          "reason": "Diagnosis follows the minimal-reproduction protocol."
+        },
+        {
+          "id": "rule.global.context-economy",
+          "kind": "required"
+        },
+        {
+          "id": "tool.engineering.code-analysis-tool",
+          "kind": "conditional",
+          "when": "tasks:capability=code-review",
+          "reason": "Static analysis only when the task also asks for a review."
+        }
+      ],
+      "permissions": {
+        "grants": [
+          "component:activate",
+          "component:read",
+          "filesystem:read",
+          "code:execute"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "agent"
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "agents": [],
+      "workflows": [],
+      "rules": [],
+      "compatibility": {},
+      "entrypoints": {},
+      "path": "AGENTS/engineering/debugger.md",
+      "metadata_hash": "f546192e0dbc8a001e0bf09387455fa52da70f234cfb6249765720b97c44d854",
+      "file_sha256": "fbe304e1e14ee1d566568088b125d035d629f2a7f9a519fbc9f48a422e70b97d",
+      "source": "repository"
+    },
+    {
+      "spec_version": "1.0.0",
+      "id": "agent.engineering.developer",
+      "name": "Developer",
+      "type": "agent",
+      "category": "engineering",
+      "description": "Implements scoped code changes: reads the target file, makes the smallest correct change, verifies it.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "code-generation",
+        "code-review",
+        "refactoring"
+      ],
+      "tags": [
+        "engineering",
+        "code"
+      ],
+      "keywords": [
+        "implementar",
+        "implement",
+        "feature",
+        "código",
+        "codigo",
+        "code",
+        "refatorar"
+      ],
+      "skills": [
+        "skill.engineering.ponytail-debugging"
+      ],
+      "tools": [
+        "tool.engineering.code-analysis-tool"
+      ],
+      "dependencies": [
+        {
+          "id": "skill.engineering.ponytail-debugging",
+          "kind": "required",
+          "reason": "Minimum-change discipline before touching working code."
+        },
+        {
+          "id": "rule.global.context-economy",
+          "kind": "required"
+        },
+        {
+          "id": "tool.engineering.code-analysis-tool",
+          "kind": "optional",
+          "reason": "Static checks are valuable but not mandatory for a small change."
+        }
+      ],
+      "permissions": {
+        "grants": [
+          "component:activate",
+          "component:read",
+          "filesystem:write",
+          "code:execute"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "agent"
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "agents": [],
+      "workflows": [],
+      "rules": [],
+      "compatibility": {},
+      "entrypoints": {},
+      "path": "AGENTS/engineering/developer.md",
+      "metadata_hash": "d7ef5d1e225ebe5bc6b50a68c525aaa7b5b77bd5d67ba58e227d794791af0372",
+      "file_sha256": "100cddfe6accd861c42d5158e5cab76cacac645492031ffeb99e11410bc015c4",
+      "source": "repository"
+    },
+    {
+      "spec_version": "1.0.0",
+      "id": "agent.marketing.copywriter",
+      "name": "Copywriter",
+      "type": "agent",
+      "category": "marketing",
+      "description": "Writes persuasive advertising copy for digital products, adapting tone and format to the channel.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "copywriting",
+        "advertising",
+        "headline-writing",
+        "sales-messaging"
+      ],
+      "tags": [
+        "marketing",
+        "advertising",
+        "copy",
+        "conversion"
+      ],
+      "keywords": [
+        "copy",
+        "anúncio",
+        "anuncio",
+        "headline",
+        "oferta",
+        "publicidade",
+        "campanha",
+        "texto"
+      ],
+      "skills": [
+        "skill.marketing.direct-response-copywriting"
+      ],
+      "rules": [
+        "rule.global.context-economy"
+      ],
+      "dependencies": [
+        {
+          "id": "skill.marketing.direct-response-copywriting",
+          "kind": "required",
+          "reason": "Copy must follow the direct-response structure this agent relies on."
+        },
+        {
+          "id": "rule.global.context-economy",
+          "kind": "required",
+          "reason": "Keeps the working set small during multi-step campaign work."
+        },
+        {
+          "id": "skill.marketing.market-research",
+          "kind": "conditional",
+          "when": "tasks:capability=market-research",
+          "reason": "Only when the brief explicitly asks for audience research."
+        },
+        {
+          "id": "tool.marketing.market-research-tool",
+          "kind": "optional",
+          "reason": "Useful to validate audience claims, but the agent can write without it."
+        }
+      ],
+      "compatibility": {
+        "spec": ">=1.0 <2.0"
+      },
+      "permissions": {
+        "grants": [
+          "component:activate",
+          "component:read"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "agent"
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "agents": [],
+      "workflows": [],
+      "tools": [],
+      "entrypoints": {},
+      "path": "AGENTS/marketing/copywriter.md",
+      "metadata_hash": "284ecf22fff4bf4fd95c7731cdc5802e04b8620bca37da14ee173f1da7a0c11d",
+      "file_sha256": "1fae0c9da86ab829c193ca9c650a8f27096d7dc2f4e0e548ee536b0f4a957e1d",
+      "source": "repository"
+    },
+    {
+      "spec_version": "1.0.0",
+      "id": "agent.marketing.market-researcher",
+      "name": "Market Researcher",
+      "type": "agent",
+      "category": "marketing",
+      "description": "Turns a product brief into an audience profile: segments, objections, competitors and search intent.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "market-research",
+        "audience-analysis",
+        "competitor-analysis"
+      ],
+      "tags": [
+        "marketing",
+        "research",
+        "audience"
+      ],
+      "keywords": [
+        "pesquisa de mercado",
+        "público",
+        "publico",
+        "concorrência",
+        "concorrencia",
+        "audience",
+        "persona"
+      ],
+      "skills": [
+        "skill.marketing.market-research"
+      ],
+      "tools": [
+        "tool.marketing.market-research-tool"
+      ],
+      "rules": [
+        "rule.global.context-economy"
+      ],
+      "dependencies": [
+        {
+          "id": "skill.marketing.market-research",
+          "kind": "required",
+          "reason": "Provides the research framework."
+        },
+        {
+          "id": "tool.marketing.market-research-tool",
+          "kind": "required",
+          "reason": "Audience signals must come from the verified tool, not from memory."
+        },
+        {
+          "id": "rule.global.context-economy",
+          "kind": "required"
+        }
+      ],
+      "permissions": {
+        "grants": [
+          "component:activate",
+          "component:read",
+          "tools:execute",
+          "network:http"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "agent"
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "agents": [],
+      "workflows": [],
+      "compatibility": {},
+      "entrypoints": {},
+      "path": "AGENTS/marketing/market-researcher.md",
+      "metadata_hash": "0e4e29be123c7b94b19850f7b40f7578d8e52ada23c1dc97cd0a86bf88193188",
+      "file_sha256": "49e3979f984b85a14e6d7acea082bcc509d6590471bb795cc2abce86db66a2a1",
+      "source": "repository"
+    },
+    {
+      "spec_version": "1.0.0",
+      "id": "rule.engineering.coding-standards",
+      "name": "Coding Standards",
+      "type": "rule",
+      "category": "engineering",
+      "description": "Baseline code standards for demonstration engineering tasks: small diffs, explicit errors, no silent excepts, tests for every fix.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "coding-standards",
+        "code-review"
+      ],
+      "tags": [
+        "engineering",
+        "standards"
+      ],
+      "keywords": [
+        "padrão",
+        "padrao",
+        "standards",
+        "estilo",
+        "lint",
+        "testes",
+        "tests",
+        "diff"
+      ],
+      "skills": [
+        "skill.engineering.ponytail-debugging"
+      ],
+      "dependencies": [],
+      "permissions": {
+        "grants": [
+          "component:read"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "agent"
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "agents": [],
+      "workflows": [],
+      "tools": [],
+      "rules": [],
+      "compatibility": {},
+      "entrypoints": {},
+      "path": "RULES/engineering/coding-standards.md",
+      "metadata_hash": "9aec8e5f236154d6c484c77340997c7543f4f4801af37bd5888a303aa253b023",
+      "file_sha256": "af3d5b29ced283650e8e6735fbe60939684f8718d2bea4ba3e106f62346ff468",
+      "source": "repository"
+    },
+    {
+      "spec_version": "1.0.0",
+      "id": "rule.global.context-economy",
+      "name": "Context Economy",
+      "type": "rule",
+      "category": "global",
+      "description": "Load only components justified by the current step; unload what you no longer use; never activate a category wholesale.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "context-management",
+        "selective-loading"
+      ],
+      "tags": [
+        "global",
+        "discipline",
+        "context"
+      ],
+      "keywords": [
+        "contexto",
+        "context",
+        "economia",
+        "selective",
+        "carregar",
+        "loading",
+        "escopo",
+        "scope"
+      ],
+      "dependencies": [],
+      "permissions": {
+        "grants": [
+          "component:read"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "dependency"
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "skills": [],
+      "agents": [],
+      "workflows": [],
+      "tools": [],
+      "rules": [],
+      "compatibility": {},
+      "entrypoints": {},
+      "path": "RULES/global/context-economy.md",
+      "metadata_hash": "b0cca68dfa31ec7eeec5410aec50f29c725beecbfe6684a9f52a2a157d86e79d",
+      "file_sha256": "0041a0f3e58d575c1c440939cb331e6f6b89da3cf6bde46b483c303d0f30b7da",
+      "source": "repository"
+    },
+    {
+      "spec_version": "1.0.0",
+      "id": "rule.marketing.refund-policy",
+      "name": "Refund Policy Claims",
+      "type": "rule",
+      "category": "marketing",
+      "description": "Prohibits guaranteeing refunds or income in advertising copy unless the offer document explicitly states them.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "compliance-check",
+        "ad-policy"
+      ],
+      "tags": [
+        "marketing",
+        "compliance",
+        "policy"
+      ],
+      "keywords": [
+        "reembolso",
+        "refund",
+        "garantia",
+        "compliance",
+        "política",
+        "politica",
+        "promessa"
+      ],
+      "skills": [
+        "skill.marketing.direct-response-copywriting"
+      ],
+      "dependencies": [],
+      "permissions": {
+        "grants": [
+          "component:read"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "agent"
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "agents": [],
+      "workflows": [],
+      "tools": [],
+      "rules": [],
+      "compatibility": {},
+      "entrypoints": {},
+      "path": "RULES/marketing/refund-policy.md",
+      "metadata_hash": "200d8f1885708e304f67d9c74d38518f597b4d59533388aba4cd2dbfade46897",
+      "file_sha256": "ffd00304753126771fa5449e0a9d2292733a00d2ec337cc7104b74dc36f0c3dd",
+      "source": "repository"
+    },
+    {
+      "spec_version": "1.0.0",
+      "id": "skill.engineering.ponytail-debugging",
+      "name": "Ponytail Skill",
+      "type": "skill",
+      "category": "engineering",
+      "description": "Minimal-change discipline: reproduce first, change one thing, verify, then stop. Ties diagnosis to the smallest possible patch.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "debugging",
+        "root-cause-analysis",
+        "refactoring"
+      ],
+      "tags": [
+        "engineering",
+        "debugging",
+        "minimal-change"
+      ],
+      "keywords": [
+        "debug",
+        "bug",
+        "erro",
+        "minimal",
+        "reproduzir",
+        "reproduce",
+        "corrigir",
+        "fix",
+        "ponytail"
+      ],
+      "dependencies": [],
+      "permissions": {
+        "grants": [
+          "component:read"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "dependency"
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "skills": [],
+      "agents": [],
+      "workflows": [],
+      "tools": [],
+      "rules": [],
+      "compatibility": {},
+      "entrypoints": {},
+      "path": "SKILLS/engineering/ponytail-debugging.md",
+      "metadata_hash": "8d691b1db7e4424261303760b5a947b845da3e59a65f8668291fed7457fd3207",
+      "file_sha256": "4a69801139fb04da1f71d55211250dcac103234dab8a933813b5f03cb8db2e07",
+      "source": "repository"
+    },
+    {
+      "spec_version": "1.0.0",
+      "id": "skill.marketing.direct-response-copywriting",
+      "name": "Direct Response Copywriting",
+      "type": "skill",
+      "category": "marketing",
+      "description": "Structure for ads that ask for action: hook, problem, proof, offer, single call to action.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "copywriting",
+        "advertising",
+        "conversion-optimization"
+      ],
+      "tags": [
+        "marketing",
+        "copy",
+        "conversion"
+      ],
+      "keywords": [
+        "copy",
+        "direct response",
+        "cta",
+        "oferta",
+        "conversão",
+        "conversao",
+        "anúncio",
+        "anuncio",
+        "ads"
+      ],
+      "dependencies": [],
+      "permissions": {
+        "grants": [
+          "component:read"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "dependency"
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "skills": [],
+      "agents": [],
+      "workflows": [],
+      "tools": [],
+      "rules": [],
+      "compatibility": {},
+      "entrypoints": {},
+      "path": "SKILLS/marketing/direct-response-copywriting.md",
+      "metadata_hash": "20ff36c0bbdeb89171f5c38cf898df68b12435aec51bc9e47519b89bedad83b9",
+      "file_sha256": "4dc5d3598c6418c8a1d2354baf1b8d201ab25aa260fc5fd0fe690c2937513813",
+      "source": "repository"
+    },
+    {
+      "spec_version": "1.0.0",
+      "id": "skill.marketing.market-research",
+      "name": "Market Research",
+      "type": "skill",
+      "category": "marketing",
+      "description": "Framework for segmenting an audience, collecting objections and mapping competitors with cited sources.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "market-research",
+        "audience-analysis"
+      ],
+      "tags": [
+        "marketing",
+        "research"
+      ],
+      "keywords": [
+        "pesquisa",
+        "pesquisa de mercado",
+        "persona",
+        "público",
+        "publico",
+        "segmento",
+        "concorrência"
+      ],
+      "dependencies": [
+        {
+          "id": "rule.global.context-economy",
+          "kind": "required"
+        }
+      ],
+      "permissions": {
+        "grants": [
+          "component:read"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "dependency"
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "skills": [],
+      "agents": [],
+      "workflows": [],
+      "tools": [],
+      "rules": [],
+      "compatibility": {},
+      "entrypoints": {},
+      "path": "SKILLS/marketing/market-research.md",
+      "metadata_hash": "fb85ec2fe2f0ad541927a9f39e3aee5e46b836ff75b009a051d80804398ab009",
+      "file_sha256": "030dbd4598bd695570d049dab9564c9002f51ace8e8709b1239267c4a2a8943f",
+      "source": "repository"
+    },
+    {
+      "spec_version": "1.0.0",
+      "id": "tool.engineering.code-analysis-tool",
+      "name": "Code Analysis Tool",
+      "type": "tool",
+      "category": "engineering",
+      "description": "Analyzes a code snippet for common defects (bare excepts, mutable defaults, shadowed names) and returns findings with line numbers.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "code-review",
+        "debugging",
+        "static-analysis"
+      ],
+      "tags": [
+        "engineering",
+        "analysis",
+        "tool"
+      ],
+      "keywords": [
+        "análise",
+        "analise",
+        "lint",
+        "análise de código",
+        "analise de codigo",
+        "review",
+        "static"
+      ],
+      "dependencies": [],
+      "permissions": {
+        "grants": [
+          "component:read",
+          "tools:execute",
+          "filesystem:read"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "dependency"
+      },
+      "entrypoints": {
+        "mcp": [
+          {
+            "name": "code_analysis_tool",
+            "description": "Analyze Python source text and return findings.",
+            "input_schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "code"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 20000
+                },
+                "strict": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "skills": [],
+      "agents": [],
+      "workflows": [],
+      "tools": [],
+      "rules": [],
+      "compatibility": {},
+      "path": "TOOLS/engineering/code-analysis-tool.md",
+      "metadata_hash": "703c699cd0b9a5fa0469cb37c4b8424a248590d5a72dac48465a3a268d464ff1",
+      "file_sha256": "8e4a8efef66b89d95b82b5be984fbb259bc69d83ab4105005044ab570bda86a9",
+      "source": "repository"
+    },
+    {
+      "spec_version": "1.0.0",
+      "id": "tool.marketing.market-research-tool",
+      "name": "Market Research Tool",
+      "type": "tool",
+      "category": "marketing",
+      "description": "Returns audience signals (segment hints, common objections) for a product category. Offline demonstration implementation.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "market-research",
+        "web-search"
+      ],
+      "tags": [
+        "marketing",
+        "research",
+        "tool"
+      ],
+      "keywords": [
+        "pesquisa",
+        "audience",
+        "público",
+        "publico",
+        "sinais",
+        "signals",
+        "mercado"
+      ],
+      "dependencies": [],
+      "permissions": {
+        "grants": [
+          "component:read",
+          "tools:execute",
+          "network:http"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "dependency"
+      },
+      "entrypoints": {
+        "mcp": [
+          {
+            "name": "market_research_tool",
+            "description": "Return audience signals for a category and question.",
+            "input_schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "category",
+                "question"
+              ],
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 60
+                },
+                "question": {
+                  "type": "string",
+                  "minLength": 3,
+                  "maxLength": 200
+                },
+                "depth": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3
+                }
+              }
+            }
+          }
+        ]
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "skills": [],
+      "agents": [],
+      "workflows": [],
+      "tools": [],
+      "rules": [],
+      "compatibility": {},
+      "path": "TOOLS/marketing/market-research-tool.md",
+      "metadata_hash": "4ea2a26c90825ae6322120c1b3a63eea20aa56bc78c46be84bda2b898f0bc5bb",
+      "file_sha256": "5767223cdfa7b075faf4265beaf87dc39a738aa48d2b19bf3a8d15467caea9a8",
+      "source": "repository"
+    },
+    {
+      "spec_version": "1.0.0",
+      "id": "workflow.engineering.bug-repair",
+      "name": "Bug Repair",
+      "type": "workflow",
+      "category": "engineering",
+      "description": "Optional sequence for fixing a defect: reproduce, diagnose, patch, verify, regress. Advisory only.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "debugging",
+        "code-review",
+        "testing"
+      ],
+      "tags": [
+        "engineering",
+        "workflow",
+        "bugfix"
+      ],
+      "keywords": [
+        "bug",
+        "correção",
+        "correcao",
+        "fix",
+        "reparo",
+        "workflow",
+        "debugging"
+      ],
+      "agents": [
+        "agent.engineering.debugger",
+        "agent.engineering.developer"
+      ],
+      "skills": [
+        "skill.engineering.ponytail-debugging"
+      ],
+      "rules": [
+        "rule.engineering.coding-standards"
+      ],
+      "dependencies": [
+        {
+          "id": "agent.engineering.debugger",
+          "kind": "required",
+          "reason": "Diagnosis comes first."
+        },
+        {
+          "id": "agent.engineering.developer",
+          "kind": "required",
+          "reason": "The patch is applied by the developer."
+        },
+        {
+          "id": "rule.engineering.coding-standards",
+          "kind": "required",
+          "reason": "Every fix ships with a test."
+        }
+      ],
+      "permissions": {
+        "grants": [
+          "component:read"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "agent"
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "workflows": [],
+      "tools": [],
+      "compatibility": {},
+      "entrypoints": {},
+      "path": "WORKFLOWS/engineering/bug-repair.md",
+      "metadata_hash": "62ef3b97588d5dc92af7d1c6e10939ae3bc015f9c7cd2ee1da912faaf15480ea",
+      "file_sha256": "9fa144556a414e4882031bc74de21874f8f8ce1098127590049d2304b11a77a4",
+      "source": "repository"
+    },
+    {
+      "spec_version": "1.0.0",
+      "id": "workflow.marketing.paid-traffic-campaign",
+      "name": "Paid Traffic Campaign",
+      "type": "workflow",
+      "category": "marketing",
+      "description": "Optional sequence for a paid campaign: research, copy, creative plan, launch checklist. A reference, not a mandatory pipeline.",
+      "version": "0.1.0",
+      "status": "stable",
+      "capabilities": [
+        "campaign-planning",
+        "advertising"
+      ],
+      "tags": [
+        "marketing",
+        "workflow",
+        "campaign"
+      ],
+      "keywords": [
+        "campanha",
+        "campaign",
+        "tráfego pago",
+        "trafego pago",
+        "paid traffic",
+        "anúncio"
+      ],
+      "agents": [
+        "agent.marketing.copywriter",
+        "agent.marketing.market-researcher"
+      ],
+      "skills": [
+        "skill.marketing.direct-response-copywriting"
+      ],
+      "dependencies": [
+        {
+          "id": "agent.marketing.copywriter",
+          "kind": "required",
+          "reason": "Campaigns need copy."
+        },
+        {
+          "id": "agent.marketing.market-researcher",
+          "kind": "optional",
+          "reason": "Needed only if the brief has no audience definition yet."
+        }
+      ],
+      "permissions": {
+        "grants": [
+          "component:read"
+        ],
+        "requires": []
+      },
+      "activation": {
+        "mode": "agent"
+      },
+      "owner": "personal-setup",
+      "created": "2025-12-01",
+      "updated": "2025-12-05",
+      "workflows": [],
+      "tools": [],
+      "rules": [],
+      "compatibility": {},
+      "entrypoints": {},
+      "path": "WORKFLOWS/marketing/paid-traffic-campaign.md",
+      "metadata_hash": "15c8d2c1eaa0b88315bd469f552d16755809f86067241bf9f3e5517b4193f0fc",
+      "file_sha256": "111e014b304db074a63fc5c065866d229dcc57062aa0a252aee3860bbe152a84",
+      "source": "repository"
+    }
+  ],
+  "stats": {
+    "total": 14,
+    "by_type": {
+      "agent": 4,
+      "skill": 3,
+      "tool": 2,
+      "workflow": 2,
+      "rule": 3
+    },
+    "by_category": {
+      "engineering": 6,
+      "global": 1,
+      "marketing": 7
+    },
+    "files_scanned": 14
+  },
+  "integrity": {
+    "ok": true,
+    "errors": [],
+    "warnings": [],
+    "duplicates": [],
+    "fingerprint": "6823bae14a0d1b067e1a53a56b31b5a981300c2ee65d087b2380def6a0d8d7ae"
+  }
+}
