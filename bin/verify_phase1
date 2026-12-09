@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Phase 1 acceptance verification.
+
+Runs every gate that the Phase 1 completion criteria depend on and prints a
+machine-readable summary. Exit code 0 means every gate passed.
+
+    python3 bin/verify_phase1
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "CORE"))
+sys.path.insert(0, str(ROOT / "TESTS"))
+
+GATES: list[dict] = []
+
+
+def gate(name: str, fn) -> None:
+    try:
+        detail = fn()
+        GATES.append({"gate": name, "passed": True, "detail": detail})
+    except Exception as exc:  # noqa: BLE001 - this is the boundary
+        GATES.append({"gate": name, "passed": False, "detail": f"{type(exc).__name__}: {exc}"})
+
+
+def check_registry_integrity():
+    from personal_setup.registry import CapabilityRegistry
+
+    registry = CapabilityRegistry.build(ROOT)
+    health = registry.validate()
+    assert health["ok"], health
+    assert not health["drift"], health["drift"]
+    assert not registry.integrity["errors"], registry.integrity["errors"]
+    by_type = registry.stats["by_type"]
+    for component_type in ("agent", "skill", "tool", "workflow", "rule"):
+        assert by_type[component_type] >= 1, by_type
+    return {"components": len(registry), "by_type": by_type, "drift": 0, "errors": 0}
+
+
+def check_committed_index_is_current():
+    from personal_setup.registry import CapabilityRegistry
+
+    registry = CapabilityRegistry.load(ROOT)
+    health = registry.validate()
+    assert health["ok"], health
+    return {"indexed": health["indexed"], "filesystem": health["filesystem"]}
+
+
+def check_no_dependencies():
+    import ast
+
+    # Same-repository modules imported via sys.path are not third-party deps.
+    allowed = set(sys.stdlib_module_names) | {"personal_setup", "__future__", "handlers"}
+    offenders = []
+    for path in sorted((ROOT / "CORE" / "personal_setup").glob("*.py")):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [a.name.split(".")[0] for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names = [node.module.split(".")[0]]
+            for name in names:
+                if name not in allowed:
+                    offenders.append(f"{path.name}:{name}")
+    assert not offenders, offenders
+    return {"modules": len(list((ROOT / 'CORE' / 'personal_setup').glob('*.py'))), "external": 0}
+
+
+def check_test_suite():
+    result = subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", str(ROOT / "TESTS")],
+        capture_output=True,
+        text=True,
+        cwd=str(ROOT),
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    tail = [line for line in result.stderr.splitlines() if line.startswith("Ran ")]
+    ran = int(tail[0].split()[1]) if tail else 0
+    assert ran >= 150, ran
+    return {"tests": ran, "status": "OK"}
+
+
+def check_demo_scenarios():
+    from personal_setup.demo import run_demo
+
+    summary = run_demo(ROOT)
+    assert summary["passed"], summary["failed"]
+    return {
+        "scenarios": [
+            {
+                "id": s["scenario"],
+                "title": s["title"],
+                "passed": s["passed"],
+                "active": len(s.get("active") or s.get("active_without_optional") or []),
+            }
+            for s in summary["scenarios"]
+        ]
+    }
+
+
+def check_selectivity():
+    """Scenario A contract: only marketing loads, engineering never opens."""
+    from personal_setup.demo import MARKETING_TASK, _temporary_session
+    from personal_setup.execution import start_execution
+
+    session, tmp = _temporary_session(ROOT)
+    try:
+        execution = start_execution(session, MARKETING_TASK)
+        found = execution.discover()
+        selection = execution.select(found.candidates)
+        execution.activate([s["id"] for s in selection.selected])
+        metrics = execution.metrics()
+        opened = metrics["files_read_list"]
+        engineering = [p for p in opened if "/engineering/" in p]
+        assert not engineering, engineering
+        assert metrics["components_ignored"] >= 8, metrics
+        assert len(opened) < len(session.registry), (len(opened), len(session.registry))
+        execution.close()
+        return {
+            "components_available": len(session.registry),
+            "files_read": len(opened),
+            "ignored": metrics["components_ignored"],
+            "engineering_files_read": 0,
+        }
+    finally:
+        tmp.cleanup()
+
+
+def check_isolation_enforced():
+    from personal_setup.demo import scenario_d
+
+    result = scenario_d(ROOT)
+    assert result["passed"], result["checks"]
+    return {
+        "attempts": len(result["attempts"]),
+        "blocked": sum(1 for a in result["attempts"] if a["blocked"]),
+        "security_events": result["security_events"],
+    }
+
+
+def check_contract_exposed():
+    from personal_setup.mcp import McpFacade
+    from personal_setup.session import PersonalSetupSession
+
+    with tempfile.TemporaryDirectory() as tmp:
+        facade = McpFacade(PersonalSetupSession(ROOT, journal_root=tmp))
+        manifest = facade.manifest()
+        assert len(manifest["tools"]) >= 13, len(manifest["tools"])
+        assert len(json.dumps(manifest)) < 20_000
+        contract = ROOT / "DOCUMENTATION" / "AGENT_CONTRACT.md"
+        assert contract.exists()
+        return {"tools": len(manifest["tools"]), "manifest_bytes": len(json.dumps(manifest))}
+
+
+def check_docs_present():
+    required = [
+        "DOCUMENTATION/Personal_Setup_Manual_Arquitetura_e_Operacao.md",
+        "DOCUMENTATION/AGENT_CONTRACT.md",
+        "DOCUMENTATION/METADATA_STANDARD.md",
+        "DOCUMENTATION/PERMISSION_STANDARD.md",
+        "DOCUMENTATION/LIMITATIONS.md",
+        "DOCUMENTATION/adr/README.md",
+        "DOCUMENTATION/reports/PHASE1_REPORT.md",
+        "README.md",
+    ]
+    missing = [p for p in required if not (ROOT / p).exists()]
+    assert not missing, missing
+    adrs = sorted((ROOT / "DOCUMENTATION" / "adr").glob("ADR-*.md"))
+    assert len(adrs) >= 9, len(adrs)
+    return {"documents": len(required), "adrs": len(adrs)}
+
+
+def check_cli_contract():
+    for args in (
+        ["registry", "validate"],
+        ["registry", "list", "--category", "marketing"],
+        ["discover", "Desenvolva uma campanha de anúncios para um produto digital."],
+        ["mcp"],
+    ):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "bin" / "pspec"), *args],
+            capture_output=True, text=True, cwd=str(ROOT),
+        )
+        assert result.returncode == 0, (args, result.stdout[-500:], result.stderr[-500:])
+        json.loads(result.stdout)
+    return {"commands_verified": 4}
+
+
+def main() -> int:
+    gate("registry integrity", check_registry_integrity)
+    gate("committed index is current", check_committed_index_is_current)
+    gate("zero external dependencies", check_no_dependencies)
+    gate("automated test suite", check_test_suite)
+    gate("demonstration scenarios A-E", check_demo_scenarios)
+    gate("selective loading (scenario A contract)", check_selectivity)
+    gate("isolation enforcement (scenario D contract)", check_isolation_enforced)
+    gate("integration contract exposed", check_contract_exposed)
+    gate("documentation present", check_docs_present)
+    gate("CLI contract", check_cli_contract)
+
+    passed = all(g["passed"] for g in GATES)
+    print(json.dumps({"phase": 1, "passed": passed, "gates": GATES}, indent=2, ensure_ascii=False))
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
