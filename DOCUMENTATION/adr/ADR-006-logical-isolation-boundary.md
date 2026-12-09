@@ -21,7 +21,7 @@ Duas camadas, com papéis explícitos:
 
 **Camada 1 — fronteira controlada (implementada e testada):** todo acesso a
 capacidade passa por um objeto `Execution` com escopo. A fachada MCP/CLI não
-expõe o filesystem: expõe 13 operações, cada uma verificando escopo, permissão e
+expõe o filesystem: expõe 15 operações, cada uma verificando escopo, permissão e
 estado. As garantias valem para tudo que cruza essa fronteira — e isso é testado
 com 20 testes de recusa. O loader não é parte da API pública da execução.
 

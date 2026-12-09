@@ -21,12 +21,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .errors import AuthorityError, PersonalSetupError, RegistryError
+from .errors import (
+    AuthorityError,
+    PersonalSetupError,
+    RegistryError,
+    SessionClosedError,
+)
 from .journal import Journal
 from .permissions import DEFAULT_EXECUTION_PERMISSIONS, PermissionSet
 from .policy import HostPolicy, ReceiptLedger
 from .registry import CapabilityRegistry
-from .util import RUNTIME_VERSION, SPEC_VERSION, registry_root_from_any
+from .util import (
+    RUNTIME_VERSION,
+    SPEC_VERSION,
+    registry_root_from_any,
+    utc_now_iso,
+)
 
 DEFAULT_JOURNAL_ROOT = ".runtime"
 
@@ -114,6 +124,13 @@ class PersonalSetupSession:
         self.security_log = Journal(journal_dir / "security.log.jsonl")
         self.activation_receipts: dict[str, float] = {}
         self.executed_tool_calls = 0
+        #: Lifecycle: a session is closed once, by the host, and afterwards every
+        #: operation is refused.  This is what turns "the process ended" into an
+        #: enforced revocation instead of a hope.
+        self.closed = False
+        self.closed_at: str | None = None
+        self.close_reason = ""
+        self._close_lock = threading.RLock()
 
     # -- registry ---------------------------------------------------------
 
@@ -175,12 +192,92 @@ class PersonalSetupSession:
             "offline": self.offline,
         }
 
+    # -- lifecycle --------------------------------------------------------
+
+    def _require_open(self, *, operation: str) -> None:
+        if self.closed:
+            raise SessionClosedError(self.session_id, operation=operation)
+
+    @property
+    def is_open(self) -> bool:
+        return not self.closed
+
+    def close(self, reason: str = "host-close") -> dict[str, Any]:
+        """Revoke the session: executions, receipts and further operations.
+
+        Order is deliberate and each step is journalled:
+
+        1. mark closed (from here on, new operations fail closed);
+        2. close every execution still open -- which unloads components and
+           revokes their receipts;
+        3. revoke any receipt that outlived its execution;
+        4. seal both journals, writing integrity digests of what they contain.
+
+        Closing is idempotent.  A host calls this when the agent's turn ends;
+        nothing an agent can send reopens the session.
+        """
+        with self._close_lock:
+            if self.closed:
+                return {
+                    "session_id": self.session_id,
+                    "closed": True,
+                    "already_closed": True,
+                    "closed_at": self.closed_at,
+                }
+            self.closed = True
+            self.close_reason = reason
+            self.closed_at = utc_now_iso()
+            closed_executions: list[str] = []
+            receipts_revoked = 0
+            for execution_id in list(self.executions):
+                execution = self.executions[execution_id]
+                try:
+                    summary = execution.close(reason=f"session-closed: {reason}")
+                    closed_executions.append(execution_id)
+                    receipts_revoked += int(summary.get("receipts_revoked") or 0)
+                except Exception as exc:  # noqa: BLE001 - close must not abort
+                    self.security_log.write(
+                        "session.execution_close_failed",
+                        execution_id,
+                        error_type=type(exc).__name__,
+                        error=str(exc),
+                    )
+            for execution_id in list(self.executions):
+                receipts_revoked += self.receipts.revoke_execution(execution_id)
+            self.executions.clear()
+            summary = {
+                "session_id": self.session_id,
+                "closed": True,
+                "closed_at": self.closed_at,
+                "reason": reason,
+                "executions_closed": sorted(closed_executions),
+                "receipts_revoked": receipts_revoked,
+                "tool_calls_executed": self.executed_tool_calls,
+            }
+            self.journal.write("session.closed", **summary)
+            summary["journal_seal"] = self.seal_journals()
+            return summary
+
+    def seal_journals(self) -> dict[str, Any]:
+        """Write an integrity digest of both journals (see Journal.seal)."""
+        return {
+            "journal": self.journal.seal(),
+            "security_log": self.security_log.seal(),
+        }
+
+    def __enter__(self) -> "PersonalSetupSession":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close(reason="context-exit")
+
     # -- executions -------------------------------------------------------
 
     def start_execution(self, task_text: str, **kwargs: Any) -> Any:
         """Open a scoped execution for a task.  See execution.start_execution."""
         from .execution import start_execution
 
+        self._require_open(operation="start_execution")
         return start_execution(self, task_text, **kwargs)
 
     def new_execution_id(self) -> str:
@@ -191,6 +288,7 @@ class PersonalSetupSession:
             self.executions[execution.execution_id] = execution
 
     def get_execution(self, execution_id: str) -> Any:
+        self._require_open(operation="get_execution")
         try:
             return self.executions[execution_id]
         except KeyError:
@@ -221,6 +319,7 @@ class PersonalSetupSession:
         called by host code with a stated purpose; the request is checked against
         the policy's ``grantable`` set and journalled either way.
         """
+        self._require_open(operation="grant")
         try:
             granted = self.policy.grant(
                 permissions, purpose=purpose, execution_id=execution_id
@@ -293,14 +392,21 @@ class PersonalSetupSession:
         }
 
 
+#: The session returned by the most recent :func:`open_session` call.
+#:
+#: This is a convenience for single-session hosts (the CLI, the demo runner),
+#: not a secret and not an authority: it is plain module state, so a library
+#: caller that keeps its own reference is unaffected by another caller opening
+#: a session.  A closed session stays in this slot on purpose -- better an
+#: explicit ``SESSION_CLOSED`` than silently opening a new one behind the
+#: caller's back.
 _ACTIVE_SESSION: PersonalSetupSession | None = None
 
 
 def open_session(root: str | Path | None = None, **kwargs: Any) -> PersonalSetupSession:
     global _ACTIVE_SESSION
     session = PersonalSetupSession(root, **kwargs)
-    if _ACTIVE_SESSION is None:
-        _ACTIVE_SESSION = session
+    _ACTIVE_SESSION = session
     return session
 
 
@@ -309,3 +415,10 @@ def current_session() -> PersonalSetupSession:
     if _ACTIVE_SESSION is None:
         _ACTIVE_SESSION = PersonalSetupSession()
     return _ACTIVE_SESSION
+
+
+def close_session() -> dict[str, Any] | None:
+    """Close the module-level session, if one was opened here."""
+    if _ACTIVE_SESSION is None:
+        return None
+    return _ACTIVE_SESSION.close(reason="close_session()")

@@ -28,7 +28,7 @@ from .errors import (
 )
 from .metadata import load_component_file, strip_metadata_block
 from .registry import CapabilityRegistry
-from .util import sha256_file
+from .util import path_is_contained, safe_relpath, sha256_file
 
 
 @dataclass
@@ -151,7 +151,36 @@ class ComponentLoader:
             reason_event = {"component": component_id, "action": "reused", "reason": reason}
             self.scan_events.append(reason_event)
             return cached
-        file_path = self.root / record["path"]
+        # Path containment is checked *before* anything is opened.  The index is
+        # a derived artefact, but it is also a file on disk: if it is ever
+        # tampered with, a component path must still not be able to name a file
+        # outside the repository (``../secrets.md``, an absolute path, a symlink
+        # that escapes).  The hash check below is drift detection, not a
+        # boundary; this is the boundary.
+        raw_path = str(record.get("path", ""))
+        try:
+            file_path = safe_relpath(self.root, raw_path)
+        except ValueError:
+            raise RegistryError(
+                f"Registry entry for {component_id!r} points outside the repository "
+                f"root ({raw_path!r}); refusing to read it.",
+                details={
+                    "detail_code": "PATH_ESCAPES_ROOT",
+                    "component_id": component_id,
+                    "path": raw_path,
+                },
+            ) from None
+        if not path_is_contained(self.root, file_path):
+            raise RegistryError(
+                f"Registry entry for {component_id!r} resolves outside the repository "
+                f"root ({raw_path!r}, possibly a symlink); refusing to read it.",
+                details={
+                    "detail_code": "PATH_ESCAPES_ROOT",
+                    "component_id": component_id,
+                    "path": raw_path,
+                    "resolved": str(file_path),
+                },
+            )
         if not file_path.exists():
             raise RegistryError(
                 f"Component file for {component_id!r} does not exist: {record['path']}. "

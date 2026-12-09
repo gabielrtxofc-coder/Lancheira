@@ -150,6 +150,19 @@ class Execution:
         self._pending_discoveries: dict[str, Any] = {}
         #: Components presented by a consumed discovery receipt.
         self.discovered_components: set[str] = set()
+        #: Components a *selection* actually chose in this execution.
+        #:
+        #: This is the authorisation set for activation.  It is deliberately
+        #: narrower than ``discovered_components``: discovery only *presents*
+        #: candidates, selection is where relevance, permissions and filtering
+        #: are applied.  A component that was merely shown to the agent -- or
+        #: explicitly rejected by selection -- is not selectable into the scope.
+        #: The runtime, not the caller, owns this set; there is no argument on
+        #: any public method that can put an id in here.
+        self.selected_components: set[str] = set()
+        #: Set when :meth:`close` calls :meth:`seal`; a sealed execution still
+        #: refuses degradation, it just stops *escalating*.
+        self.seal_mode = "normal"
         self.selection_count = 0
         self.notes = notes
         self.closed = False
@@ -322,6 +335,11 @@ class Execution:
             discovery_ref=f"discovery.{self.execution_id}.{spec.task_id}.{len(self._pending_discoveries) + 1}",
         )
         self._pending_discoveries[receipt.token] = receipt
+        # "Presented by a discovery in this execution".  Recorded at discovery
+        # time so the refusal codes tell the truth: this set drives
+        # ``COMPONENT_NOT_SELECTED`` vs ``ACTIVATION_WITHOUT_DISCOVERY``.  It is
+        # an audit/explanation set -- it authorises nothing.
+        self.discovered_components |= {c.id for c in result.candidates}
         self.session.journal.write(
             "task.discovered",
             self.execution_id,
@@ -363,6 +381,28 @@ class Execution:
         discovery supports one selection.  A forged candidate list therefore has
         no discovery to attach to and is refused outright.
         """
+        with self._lock:
+            return self._select_locked(
+                candidates,
+                ids=ids,
+                requested=requested,
+                types=types,
+                categories=categories,
+                max_components=max_components,
+                discovery_receipt=discovery_receipt,
+            )
+
+    def _select_locked(
+        self,
+        candidates,
+        *,
+        ids=None,
+        requested=None,
+        types=None,
+        categories=None,
+        max_components=20,
+        discovery_receipt=None,
+    ):
         self._require_open()
         self._require_permission("component:read", operation="select")
 
@@ -552,6 +592,28 @@ class Execution:
                 categories=categories,
                 max_components=max_components,
             )
+            # Rejections that are *authorisation* facts (not just relevance)
+            # belong in the security journal: an agent that asked for something
+            # it may not have is an audit event, not a scoring detail.
+            security_relevant = {
+                "missing_permissions",
+                "dependency_permission_blocked",
+                "status_disabled",
+                "status_deprecated",
+                "status_archived",
+                "unknown_component",
+            }
+            for rej in result.rejected:
+                if rej.get("reason") in security_relevant:
+                    self.session.security_log.write(
+                        "security.selection_rejected",
+                        self.execution_id,
+                        detail_code=str(rej.get("detail_code") or rej.get("reason")),
+                        rejected=[rej.get("id")],
+                        reason=rej.get("reason"),
+                        missing=rej.get("missing") or [],
+                        receipt=receipt.token,
+                    )
             for cid in not_presented:
                 if not any(r.get("id") == cid for r in result.rejected):
                     result.rejected.append(
@@ -574,6 +636,9 @@ class Execution:
             elif claimed:
                 self.session.receipts.release(receipt.token)
             self.discovered_components |= presented
+            # The authorisation set for activation: only what selection chose.
+            # Recorded here, by the runtime, from the runtime's own result.
+            self.selected_components |= {s["id"] for s in result.selected}
             self.session.journal.write(
                 "task.selected",
                 self.execution_id,
@@ -650,6 +715,43 @@ class Execution:
 
     # -- activation -------------------------------------------------------
 
+    def _require_selected(self, component_ids: list[str], *, operation: str) -> None:
+        """Activation is a consequence of selection, enforced by the runtime.
+
+        Every id that is not in :attr:`selected_components` is refused.  This is
+        the boundary that makes "não selecionado" mean something for *every*
+        caller, not just for the MCP facade: the library API, the CLI and any
+        future transport all go through this method.
+
+        Discovery alone is not enough: the discovery *presents* candidates, the
+        selection *chooses* among them.  A component the selection rejected is
+        refused here with ``COMPONENT_NOT_SELECTED``.
+        """
+        missing = [cid for cid in component_ids if cid not in self.selected_components]
+        if not missing:
+            return
+        presented = [cid for cid in missing if cid in self.discovered_components]
+        never = [cid for cid in missing if cid not in self.discovered_components]
+        code = "COMPONENT_NOT_SELECTED" if presented else "ACTIVATION_WITHOUT_DISCOVERY"
+        message = (
+            f"{operation} refused: activation requires a completed selection in this "
+            f"execution. Run discover() and select() first."
+        )
+        if presented:
+            message += (
+                f" Presented by discovery but not selected: {presented}."
+            )
+        if never:
+            message += f" Never presented by any discovery: {never}."
+        self._deny(
+            code,
+            message,
+            operation=operation,
+            not_selected=missing,
+            presented_but_not_selected=presented,
+            never_discovered=never,
+        )
+
     def activate(
         self,
         component_ids: list[str],
@@ -657,7 +759,32 @@ class Execution:
         include_optional_justified_by: dict[str, str] | None = None,
         reason: str = "selected",
     ) -> dict[str, Any]:
-        """Activate components atomically: either all load, or none stay active."""
+        # Activation and closure are serialised: without this, a close() racing
+        # an in-flight activation could clear the scope and then have the loader
+        # commit components into it *after* the execution was sealed -- a closed
+        # execution holding live instructions.
+        with self._lock:
+            return self._activate_locked(
+                component_ids,
+                include_optional_justified_by=include_optional_justified_by,
+                reason=reason,
+            )
+
+    def _activate_locked(
+        self,
+        component_ids: list[str],
+        *,
+        include_optional_justified_by: dict[str, str] | None = None,
+        reason: str = "selected",
+    ) -> dict[str, Any]:
+        """Activate components atomically: either all load, or none stay active.
+
+        Every requested component must have been **selected** in this execution
+        (see :meth:`select`).  Required and conditional dependencies are then
+        resolved and loaded by the resolver -- that is the runtime widening the
+        scope on its own authority, which is why the dependency walk is part of
+        the same atomic operation.
+        """
         self._require_open()
         self._require_permission("component:activate", operation="activate")
         if not component_ids:
@@ -679,6 +806,11 @@ class Execution:
                     operation="activate",
                     component_id=cid,
                 )
+
+        # Selection first: authorisation precedes availability and permission
+        # checks, so a caller cannot use activation as an oracle to probe which
+        # unselected components exist, are enabled, or what they require.
+        self._require_selected(unique, operation="activate")
 
         # availability first: a disabled component must not even be permission-checked
         for cid in unique:
@@ -739,9 +871,12 @@ class Execution:
                     reason=node.reason,
                     metadata=loaded.metadata,
                 )
+                # The scope may have been sealed while we were reading files.
+                if self.closed:
+                    raise ExecutionClosedError(self.execution_id)
                 self.active[node.id] = active
                 newly.append(active)
-        except PersonalSetupError:
+        except BaseException:
             for active in newly:
                 self.active.pop(active.id, None)
                 self.loader.unload(active.id)
@@ -781,7 +916,12 @@ class Execution:
         return summary
 
     def deactivate(self, component_id: str, *, cascade: bool = False) -> dict[str, Any]:
-        """Revoke a component.  With cascade=True also revoke its dependents."""
+        """Revoke a component.  With cascade=True also revoke its dependents.
+
+        A revoked component also leaves the selection set: if it can be activated
+        again later, that must be a new decision with a new selection, not a
+        reused one.
+        """
         self._require_open()
         self._require_permission("component:activate", operation="deactivate")
         self._require_active(component_id, operation="deactivate")
@@ -799,6 +939,8 @@ class Execution:
                         changed = True
         for cid in removed:
             self.active.pop(cid, None)
+            self.loader.unload(cid)
+            self.selected_components.discard(cid)
         self.session.journal.write(
             "components.deactivated", self.execution_id, removed=removed, cascade=cascade
         )

@@ -32,7 +32,7 @@ script that reads `REGISTRY/index.json` and then the component `.md` files.
 
 ### 1a. MCP / JSON tool interface (recommended for LLM hosts)
 
-Expose these 13 tools to the model. The manifest is available from:
+Expose these 15 tools to the model. The manifest is available from:
 
 ```bash
 bin/pspec mcp            # prints the tool manifest as JSON
@@ -48,7 +48,7 @@ Request format (line-delimited):
 Response format:
 
 ```json
-{"ok": true, "candidates": [...], "discovered_at": "..."}
+{"ok": true, "candidates": [...], "discovery_receipt": {"receipt": "rcpt_…", "…": "…"}}
 {"ok": false, "error": {"code": "SCOPE_VIOLATION", "message": "...", "details": {...}}}
 ```
 
@@ -84,9 +84,22 @@ execution = session.start_execution("Desenvolva uma campanha de anúncios.")
 ## 2. The canonical flow
 
 ```
-describe → registry query (optional) → discover → start execution
-        → select → plan → activate → read → tools → status → close
+describe → start execution → discover → select → plan → activate
+        → read → tools → status → close execution → end session
 ```
+
+**Two rules hold on every surface** (library, CLI, MCP) — they are enforced in
+`Execution`, not in the facade in front of it:
+
+1. **Activation is the consequence of a selection.** Every id passed to
+   `activate`/`ps_activate` must have been *selected* in that execution. A
+   component that discovery merely presented, or that selection rejected, is
+   refused with `COMPONENT_NOT_SELECTED`; one that no discovery ever presented is
+   refused with `ACTIVATION_WITHOUT_DISCOVERY`. No argument, environment
+   variable or alternate entry point re-opens this gate.
+2. **The session ends explicitly.** After `ps_end_session`/`session.close()`
+   every operation is refused with `SESSION_CLOSED`, open executions are closed
+   and every discovery receipt is revoked.
 
 Every step below lists: what it does, what it returns, what it *refuses*.
 
@@ -144,15 +157,22 @@ Returns `execution_id`. All further work happens inside that scope.
 
 Profiles (the host chooses; the agent should not widen them itself):
 
-| Profile | Grants |
+| Profile | Permissions |
 |---|---|
-| `readonly` | `component:read`, `task:intent` |
-| `default` | + `component:activate`, `execution:manage` |
-| `analyst` | + `web:search`, `data:read` |
-| `builder` | + `filesystem:read`, `filesystem:write`, `tools:execute`, `code:execute` |
-| `operator` | + `network:http`, `shell:execute` |
+| `readonly` | `component:read`, `task:intent`, `execution:manage` |
+| `default` | `component:read`, `component:activate`, `execution:manage`, `task:intent` |
+| `analyst` | `component:read`, `component:activate`, `execution:manage`, `task:intent`, `web:search`, `data:read`, `network:http` |
+| `builder` | `component:read`, `component:activate`, `execution:manage`, `task:intent`, `filesystem:read`, `filesystem:write`, `tools:execute`, `code:execute`, `network:http` |
+| `operator` | everything in `builder` plus `web:search`, `data:read`, `shell:execute` |
 
-Refuses: unknown profile, or a caller without `execution:manage`.
+Profiles are **ceilings, not a ladder**: an execution receives
+`profile ∩ host authority`, so a profile can never exceed what the host
+delegated, and `operator` only means anything on a host policy that allows it.
+`execution:manage` is in `readonly` because it opens a scope — it grants no
+operation inside it.
+
+Refuses: unknown profile, a profile the host does not allow
+(`PROFILE_NOT_PERMITTED`), or a caller without `execution:manage`.
 
 ### Step 5 — `ps_select`
 
@@ -161,6 +181,7 @@ Refuses: unknown profile, or a caller without `execution:manage`.
  "params": {
    "execution_id": "exec.1796499459843.1",
    "candidate_ids": ["agent.marketing.copywriter", "skill.marketing.direct-response-copywriting"],
+   "discovery_receipt": "rcpt_…",
    "max_components": 8
  }}
 ```
@@ -230,7 +251,10 @@ Optional dependencies load **only** when named in
 `include_optional_justified_by` with a reason.
 
 Refuses:
-- `ACTIVATION_WITHOUT_DISCOVERY` — the id never appeared in `ps_select` this session;
+- `ACTIVATION_WITHOUT_DISCOVERY` — no discovery in this execution ever presented
+  the id;
+- `COMPONENT_NOT_SELECTED` — discovery presented it, but this execution never
+  *selected* it (including: selection rejected it for missing permissions);
 - `MISSING_GRANTS` / `CONSENT_REQUIRED` — permissions not held;
 - `DEPENDENCY_MISSING` / `DEPENDENCY_CYCLE` / `DEPENDENCY_SPEC_CONFLICT` /
   `DEPENDENCY_PERMISSION_BLOCKED`.
@@ -279,8 +303,35 @@ report cost honestly (how many loaded, how many ignored, how many denied).
 {"method": "ps_close", "params": {"execution_id": "exec...", "reason": "completed"}}
 ```
 
-Revokes every active component and seals the scope. After this, **every**
-operation on that execution returns `EXECUTION_CLOSED`.
+Revokes every active component, drops the execution's receipts and seals its
+scope. After this, **every** operation on that execution returns
+`EXECUTION_CLOSED`.
+
+### Step 12 — `ps_session_info`
+
+```json
+{"method": "ps_session_info", "params": {}}
+```
+
+Read-only: session id, `open`/`closed_at`, the host policy it is bound to
+(fingerprint, ceiling, default profile, grantable set), the effective permission
+set, live executions and receipt counters. Callable even on a closed session —
+it is the answer to "why is everything refusing me?".
+
+### Step 13 — `ps_end_session`
+
+```json
+{"method": "ps_end_session", "params": {"reason": "work complete"}}
+```
+
+Ends the session: closes every open execution, revokes every discovery receipt,
+writes `session.closed`, and seals both journals with an integrity digest
+(`journal.seal`). From then on every call — including `ps_start_execution` and
+`ps_end_session` itself — returns `SESSION_CLOSED`. Only `ps_session_info`
+still answers.
+
+Call this when the work is finished. It is the difference between "the process
+will probably exit" and "the authority was withdrawn and proved to be".
 
 ---
 
@@ -392,7 +443,8 @@ parsing prose.
 | `INVALID_PARAMS` | arguments don't match the tool schema | correct the arguments |
 | `UNKNOWN_METHOD` | wrong tool name | check `ps_describe` |
 
-`detail_code` values: `COMPONENT_NOT_ACTIVE`, `UNKNOWN_COMPONENT`,
+`detail_code` values: `SESSION_CLOSED`, `COMPONENT_NOT_ACTIVE`, `UNKNOWN_COMPONENT`,
+`COMPONENT_NOT_SELECTED`, `PATH_ESCAPES_ROOT`,
 `MISSING_GRANTS`, `CONSENT_REQUIRED`, `PERMISSION_NOT_HELD`,
 `ACTIVATION_WITHOUT_DISCOVERY`, `COMPONENT_DISABLED`, `TOOL_NOT_AVAILABLE`,
 `TOOL_INVALID_ARGUMENTS`, `TOOL_PERMISSION_UNDECLARED`, `TOOL_HANDLER_MISSING`,
@@ -420,8 +472,9 @@ host owns everything outside that boundary:
    redacts common secret shapes, but redaction is defence in depth, not a vault.
 3. **Profile selection.** Choose the narrowest permission profile that lets the
    task finish. `ps_start_execution` will not widen it on its own.
-4. **Turn budget.** Close executions you no longer need; do not accumulate open
-   scopes.
+4. **Turn budget.** Close executions you no longer need, and end the session
+   when the work is done (`ps_end_session` / `session.close()`). An open session
+   holds authority; a closed one refuses everything and has sealed its journals.
 
 ---
 
@@ -429,15 +482,17 @@ host owns everything outside that boundary:
 
 ```json
 {"method":"ps_describe","params":{}}
-{"method":"ps_discover","params":{"task":"Desenvolva uma campanha de anúncios para um produto digital."}}
-{"method":"ps_start_execution","params":{"task":"Desenvolva uma campanha de anúncios para um produto digital.","profile":"operator"}}
-{"method":"ps_select","params":{"execution_id":"exec.1","candidate_ids":["agent.marketing.copywriter","skill.marketing.direct-response-copywriting","workflow.marketing.paid-traffic-campaign"]}}
+{"method":"ps_start_execution","params":{"task":"Desenvolva uma campanha de anúncios para um produto digital.","profile":"default"}}
+{"method":"ps_discover","params":{"task":"Desenvolva uma campanha de anúncios para um produto digital.","execution_id":"exec.1"}}
+  → returns candidates + "discovery_receipt": {"receipt": "rcpt_ABC…"}
+{"method":"ps_select","params":{"execution_id":"exec.1","discovery_receipt":"rcpt_ABC…","candidate_ids":["agent.marketing.copywriter","skill.marketing.direct-response-copywriting","workflow.marketing.paid-traffic-campaign"]}}
 {"method":"ps_plan","params":{"execution_id":"exec.1","component_ids":["agent.marketing.copywriter","skill.marketing.direct-response-copywriting","workflow.marketing.paid-traffic-campaign"]}}
 {"method":"ps_activate","params":{"execution_id":"exec.1","component_ids":["agent.marketing.copywriter","skill.marketing.direct-response-copywriting","workflow.marketing.paid-traffic-campaign"]}}
 {"method":"ps_read","params":{"execution_id":"exec.1","component_id":"agent.marketing.copywriter","section":"Instructions"}}
 {"method":"ps_read","params":{"execution_id":"exec.1","component_id":"skill.marketing.direct-response-copywriting"}}
 {"method":"ps_status","params":{"execution_id":"exec.1"}}
 {"method":"ps_close","params":{"execution_id":"exec.1","reason":"completed"}}
+{"method":"ps_end_session","params":{"reason":"work complete"}}
 ```
 
 Expected in this repository: 4 files read out of 14 components; zero engineering
@@ -451,8 +506,10 @@ and `rule.marketing.refund-policy` stay inactive.
 - **Do not read component files directly** when the runtime is available. Doing
   so gets instructions without scope, permissions or audit — and defeats the
   whole point.
-- **Do not activate without discovering.** `ps_activate` will refuse, and the
-  refusal is logged.
+- **Do not activate without discovering *and selecting*.** Both
+  `ACTIVATION_WITHOUT_DISCOVERY` and `COMPONENT_NOT_SELECTED` are refused and
+  logged. Selecting is not a grant either: a component whose declared
+  permissions the scope does not hold is refused at selection.
 - **Do not widen permissions yourself.** Ask the host.
 - **Do not assume a component is usable because it exists.** Availability is
   not activation.

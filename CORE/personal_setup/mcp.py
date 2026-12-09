@@ -298,6 +298,25 @@ class McpFacade:
             self.ps_status,
         )
         self._add(
+            "ps_session_info",
+            "Describe the current session: id, open/closed state, the host policy it is "
+            "bound to, effective permissions, and execution/receipt counts. Read-only.",
+            {"type": "object", "properties": {}, "additionalProperties": False},
+            self.ps_session_info,
+        )
+        self._add(
+            "ps_end_session",
+            "End the session: closes every open execution, revokes all discovery receipts "
+            "and refuses every later call with SESSION_CLOSED. Call this when the work is "
+            "finished; it is the only way to release the session's authority.",
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"reason": {"type": "string"}},
+            },
+            self.ps_end_session,
+        )
+        self._add(
             "ps_close",
             "Close an execution: revokes every active component and seals the audit trail. All "
             "further operations on this execution are refused.",
@@ -333,8 +352,35 @@ class McpFacade:
 
     # -- dispatch ---------------------------------------------------------
 
-    def handle(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        params = params or {}
+    def handle(self, method: Any, params: Any = None) -> dict[str, Any]:
+        """Dispatch one operation.
+
+        The facade is the process boundary, so nothing it receives is trusted:
+        ``method`` must be a string and ``params`` a mapping.  A malformed
+        envelope is answered with a structured error, never with an exception
+        escaping to the transport (an agent that can crash the server by sending
+        ``method: []`` has found a denial-of-service primitive).
+        """
+        if not isinstance(method, str) or not method.strip():
+            return {
+                "ok": False,
+                "error": {
+                    "code": "INVALID_METHOD",
+                    "message": "Request field 'method' must be a non-empty string.",
+                    "details": {"type": type(method).__name__},
+                },
+            }
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            return {
+                "ok": False,
+                "error": {
+                    "code": "INVALID_PARAMS",
+                    "message": "Request field 'params' must be a JSON object.",
+                    "details": {"type": type(params).__name__},
+                },
+            }
         try:
             op = self.ops.get(method)
             if op is None:
@@ -356,20 +402,75 @@ class McpFacade:
                         "details": {"errors": errors},
                     },
                 }
+            # A closed session refuses everything, on every surface.  The one
+            # exception is the read-only introspection op, so a caller can still
+            # learn *why* it is being refused.
+            if getattr(self.session, "closed", False) and method != "ps_session_info":
+                return {
+                    "ok": False,
+                    "error": {
+                        "code": "SESSION_CLOSED",
+                        "message": (
+                            "This session has been closed; it accepts no further "
+                            "operations. Open a new session to continue."
+                        ),
+                        "details": {
+                            "detail_code": "SESSION_CLOSED",
+                            "session_id": self.session.session_id,
+                            "closed_at": self.session.closed_at,
+                            "method": method,
+                        },
+                    },
+                }
             return op.handler(**params)
         except PersonalSetupError as exc:
             return _err(exc)
+        except Exception as exc:  # noqa: BLE001 - the facade must not leak crashes
+            # A defect in the runtime is still answered as data: the caller gets
+            # a stable code, the journal gets the fact, and the process survives.
+            try:
+                self.session.security_log.write(
+                    "mcp.internal_error",
+                    method=method,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+            except Exception:  # pragma: no cover - journal unavailable
+                pass
+            return {
+                "ok": False,
+                "error": {
+                    "code": "INTERNAL_ERROR",
+                    "message": f"The runtime failed to complete {method!r}.",
+                    "details": {"error_type": type(exc).__name__},
+                },
+            }
 
     def handle_json(self, request: str) -> str:
         try:
             payload = json.loads(request)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, TypeError) as exc:
             return json.dumps(
-                {"ok": False, "error": {"code": "INVALID_JSON", "message": str(exc)}}, ensure_ascii=False
+                {"ok": False, "error": {"code": "INVALID_JSON", "message": str(exc)}},
+                ensure_ascii=False,
             )
-        method = payload.get("method", "")
-        params = payload.get("params") or {}
-        return json.dumps(self.handle(method, params), ensure_ascii=False, default=str)
+        if not isinstance(payload, dict):
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "INVALID_REQUEST",
+                        "message": "A request must be a JSON object with 'method' and 'params'.",
+                        "details": {"type": type(payload).__name__},
+                    },
+                },
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            self.handle(payload.get("method"), payload.get("params")),
+            ensure_ascii=False,
+            default=str,
+        )
 
     # -- operations -------------------------------------------------------
 
@@ -621,6 +722,31 @@ class McpFacade:
                 "journal": self.session.journal.stats(execution_id),
             }
         )
+
+    def ps_session_info(self) -> dict[str, Any]:
+        # Deliberately callable on a closed session: it is the read-only answer
+        # to "why is everything refusing me?".
+        return _ok(
+            {
+                "session_id": self.session.session_id,
+                "open": self.session.is_open,
+                "closed_at": self.session.closed_at,
+                "policy": self.session.policy.to_dict(),
+                "effective_permissions": sorted(self.session.permissions.granted),
+                "executions": sorted(self.session.executions),
+                "receipts": self.session.receipts.stats(),
+                "tool_calls_executed": self.session.executed_tool_calls,
+            }
+        )
+
+    def ps_end_session(self, reason: str = "agent-finished") -> dict[str, Any]:
+        """Irreversibly close the session.
+
+        Refused if it is already closed (``SESSION_CLOSED``), so the caller gets
+        a truthful answer instead of a silent no-op.
+        """
+        self.session._require_open(operation="ps_end_session")
+        return _ok({"session": self.session.close(reason=reason)})
 
     def ps_close(self, execution_id: str, reason: str = "completed") -> dict[str, Any]:
         execution = self._execution(execution_id)

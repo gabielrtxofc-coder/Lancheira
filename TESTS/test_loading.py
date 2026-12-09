@@ -8,7 +8,11 @@ from pathlib import Path
 
 from support import REPO_ROOT, RealRepoSession, TempRepo
 
-from personal_setup.errors import RegistryError, UnknownComponentError
+from personal_setup.errors import (
+    RegistryError,
+    ScopeViolationError,
+    UnknownComponentError,
+)
 from personal_setup.loader import ComponentLoader, parse_sections
 from personal_setup.registry import CapabilityRegistry
 
@@ -118,8 +122,26 @@ class TestExecutionLoading(unittest.TestCase):
         ) as session:
             execution = session.start_execution(ENGINEERING_TASK)
             execution.discover()
+            # Selection proposes it; activation must still refuse, without I/O.
+            execution.select(None, ids=["agent.engineering.developer"])
             with self.assertRaises(Exception):
                 execution.activate(["agent.engineering.developer"])
+            self.assertEqual(execution.active, {})
+            self.assertEqual(execution.metrics()["files_read"], 0)
+            execution.close()
+
+
+class TestSelectionIsTheActivationGate(unittest.TestCase):
+    """The runtime, not the caller, decides what may be activated."""
+
+    def test_activation_without_any_discovery_is_refused(self):
+        with RealRepoSession() as session:
+            execution = session.start_execution(MARKETING_TASK)
+            with self.assertRaises(ScopeViolationError) as ctx:
+                execution.activate(["agent.marketing.copywriter"])
+            self.assertEqual(
+                ctx.exception.details["detail_code"], "ACTIVATION_WITHOUT_DISCOVERY"
+            )
             self.assertEqual(execution.active, {})
             self.assertEqual(execution.metrics()["files_read"], 0)
             execution.close()
@@ -132,6 +154,7 @@ class TestExecutionLoading(unittest.TestCase):
             path.write_text(path.read_text() + "\n<!-- later edit -->\n", encoding="utf-8")
             execution = session.start_execution("test drift")
             execution.discover(explicit={"capabilities": ["test-capability"]})
+            execution.select(None, ids=["skill.test.drift2"])
             with self.assertRaises(RegistryError):
                 execution.activate(["skill.test.drift2"])
             execution.close()
@@ -159,6 +182,7 @@ class TestExecutionLoading(unittest.TestCase):
         with RealRepoSession() as session:
             execution = session.start_execution(MARKETING_TASK)
             execution.discover()
+            execution.select(None, ids=["agent.marketing.copywriter"])
             execution.activate(["agent.marketing.copywriter"])
             token = execution.import_resource("agent.marketing.copywriter")["token"]
             again = execution.import_resource("agent.marketing.copywriter")

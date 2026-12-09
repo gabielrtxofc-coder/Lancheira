@@ -167,5 +167,19 @@ class ExecutionClosedError(PersonalSetupError):
         super().__init__(
             "EXECUTION_CLOSED",
             f"Execution {execution_id!r} is closed and accepts no further operations.",
-            {"execution_id": execution_id},
+            {"execution_id": execution_id, "detail_code": "EXECUTION_CLOSED"},
+        )
+
+
+class SessionClosedError(PersonalSetupError):
+    """The session was closed by the host; it accepts no further operations."""
+
+    def __init__(self, session_id: str, *, operation: str = ""):
+        details: dict[str, Any] = {"session_id": session_id, "detail_code": "SESSION_CLOSED"}
+        if operation:
+            details["operation"] = operation
+        super().__init__(
+            "SESSION_CLOSED",
+            f"Session {session_id!r} is closed and accepts no further operations.",
+            details,
         )

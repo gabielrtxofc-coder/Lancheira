@@ -57,6 +57,7 @@ class TestComposition(unittest.TestCase):
         with RealRepoSession(permissions=permission_list()) as session:
             execution = session.start_execution(COMPOSITION_TASK)
             execution.discover()
+            execution.select(None, ids=["agent.marketing.copywriter", "agent.engineering.developer"])
             execution.activate(["agent.marketing.copywriter", "agent.engineering.developer"])
             facts = {
                 cid: session.registry.get(cid)["permissions"]["grants"] for cid in execution.active
@@ -72,7 +73,9 @@ class TestComposition(unittest.TestCase):
             marketing = session.start_execution(COMPOSITION_TASK)
             engineering = session.start_execution(COMPOSITION_TASK)
             marketing.discover()
+            marketing.select(None, ids=["agent.marketing.copywriter"])
             engineering.discover()
+            engineering.select(None, ids=["agent.engineering.developer"])
             marketing.activate(["agent.marketing.copywriter"])
             engineering.activate(["agent.engineering.developer"])
             self.assertNotIn("agent.engineering.developer", marketing.active)
@@ -88,6 +91,7 @@ class TestDuplicatePrevention(unittest.TestCase):
         with RealRepoSession(permissions=permission_list()) as session:
             execution = session.start_execution("campanha de anúncios")
             execution.discover()
+            execution.select(None, ids=["agent.marketing.copywriter"])
             first = execution.activate(["agent.marketing.copywriter"])
             loaded_first = sorted(execution.active)
             second = execution.activate(["agent.marketing.copywriter"])
@@ -100,6 +104,7 @@ class TestDuplicatePrevention(unittest.TestCase):
         with RealRepoSession(permissions=permission_list()) as session:
             execution = session.start_execution("campanha de anúncios")
             execution.discover()
+            execution.select(None, ids=["agent.marketing.copywriter"])
             summary = execution.activate(
                 ["agent.marketing.copywriter", "agent.marketing.copywriter"]
             )
@@ -111,6 +116,7 @@ class TestDuplicatePrevention(unittest.TestCase):
         with RealRepoSession(permissions=permission_list()) as session:
             execution = session.start_execution("corrija um erro de código")
             execution.discover()
+            execution.select(None, ids=["agent.engineering.debugger", "agent.engineering.developer"])
             execution.activate(["agent.engineering.debugger"])
             execution.activate(["agent.engineering.developer"])
             files = execution.metrics()["files_read_list"]
@@ -125,6 +131,7 @@ class TestDuplicatePrevention(unittest.TestCase):
         with RealRepoSession(permissions=permission_list()) as session:
             execution = session.start_execution("campanha de anúncios")
             execution.discover()
+            execution.select(None, ids=["agent.marketing.copywriter"])
             execution.activate(["agent.marketing.copywriter"])
             execution.activate(["agent.marketing.copywriter"])
             events = [

@@ -142,6 +142,57 @@ class Journal:
                 out.append(record)
         return out
 
+    # -- integrity --------------------------------------------------------
+
+    def digest(self) -> dict[str, Any]:
+        """Digest of the journal as it stands now.
+
+        Each record's canonical form is hashed and the hashes are folded into a
+        chain, so the digest commits to the *sequence* and the *content* of every
+        line.  Written at seal time, it makes later removal or reordering of
+        records detectable by anyone who kept the seal -- the file itself stays
+        plain JSONL (see ADR-005).
+        """
+        import hashlib
+
+        chain = "genesis"
+        count = 0
+        last_seq = 0
+        with self._lock:
+            if self.path.exists():
+                with self.path.open("r", encoding="utf-8") as fh:
+                    for line in fh:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        count += 1
+                        try:
+                            last_seq = max(last_seq, int(json.loads(line).get("seq", 0)))
+                        except (json.JSONDecodeError, ValueError):
+                            pass
+                        chain = hashlib.sha256((chain + "\n" + line).encode("utf-8")).hexdigest()
+        return {
+            "path": str(self.path),
+            "records": count,
+            "last_seq": last_seq,
+            "chain": chain,
+        }
+
+    def seal(self) -> dict[str, Any]:
+        """Record a seal line and return the digest of everything before it.
+
+        The seal is itself a line in the journal, so the digest covers the whole
+        file up to that point and the act of sealing is auditable too.
+        """
+        seal = self.digest()
+        self.write(
+            "journal.sealed",
+            canonical_records=seal["records"],
+            canonical_last_seq=seal["last_seq"],
+            chain_sha256=seal["chain"],
+        )
+        return seal
+
     def stats(self, execution_id: str | None = None) -> dict[str, Any]:
         counts: dict[str, int] = {}
         records = self.read(execution_id=execution_id)

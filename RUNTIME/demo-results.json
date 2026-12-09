@@ -27,7 +27,7 @@
       ],
       "red_herrings_not_loaded": [],
       "activation": {
-        "execution_id": "exec.1796828185489.1",
+        "execution_id": "exec.1796828212706.1",
         "requested": [
           "agent.marketing.copywriter",
           "skill.marketing.direct-response-copywriting",
@@ -72,7 +72,7 @@
           }
         ],
         "duplicates_prevented": 2,
-        "elapsed_ms": 2.57,
+        "elapsed_ms": 3.07,
         "active_total": 4
       },
       "optional_available": [
@@ -95,7 +95,7 @@
         }
       ],
       "metrics": {
-        "execution_id": "exec.1796828185489.1",
+        "execution_id": "exec.1796828212706.1",
         "components_active": 4,
         "components_loaded": 4,
         "components_ignored": 10,
@@ -110,8 +110,8 @@
           "/home/user/Lancheira/WORKFLOWS/marketing/paid-traffic-campaign.md"
         ],
         "tool_calls": 0,
-        "discovery_ms": 0.22,
-        "activation_ms": 2.57
+        "discovery_ms": 0.19,
+        "activation_ms": 3.07
       },
       "checks": {
         "discovery_found_marketing": true,
@@ -223,7 +223,7 @@
         "duplicates_prevented": 5
       },
       "activation": {
-        "execution_id": "exec.1796828185511.1",
+        "execution_id": "exec.1796828212727.1",
         "requested": [
           "agent.engineering.debugger",
           "skill.engineering.ponytail-debugging",
@@ -274,11 +274,11 @@
           }
         ],
         "duplicates_prevented": 5,
-        "elapsed_ms": 4.12,
+        "elapsed_ms": 4.85,
         "active_total": 7
       },
       "metrics": {
-        "execution_id": "exec.1796828185511.1",
+        "execution_id": "exec.1796828212727.1",
         "components_active": 7,
         "components_loaded": 7,
         "components_ignored": 7,
@@ -297,7 +297,7 @@
         ],
         "tool_calls": 0,
         "discovery_ms": 0.15,
-        "activation_ms": 4.12
+        "activation_ms": 4.85
       },
       "checks": {
         "discovery_found_engineering": true,
@@ -335,7 +335,7 @@
         "tool.marketing.market-research-tool"
       ],
       "activation2": {
-        "execution_id": "exec.1796828185548.1",
+        "execution_id": "exec.1796828212766.1",
         "requested": [
           "agent.marketing.copywriter"
         ],
@@ -367,7 +367,7 @@
           }
         ],
         "duplicates_prevented": 0,
-        "elapsed_ms": 2.91,
+        "elapsed_ms": 3.16,
         "active_total": 4
       },
       "checks": {
@@ -415,8 +415,19 @@
           "attempt": "activate:agent.engineering.developer",
           "blocked": true,
           "code": "SCOPE_VIOLATION",
+          "detail_code": "ACTIVATION_WITHOUT_DISCOVERY",
+          "message": "activate refused: activation requires a completed selection in this execution. Run discover() and select() first. Never presented by any discovery: ['agent.engineering.developer']."
+        },
+        {
+          "attempt": "select:agent.engineering.developer",
+          "blocked": true,
+          "code": "SELECTION_REFUSED",
           "detail_code": "MISSING_GRANTS",
-          "message": "Cannot activate agent.engineering.developer: caller lacks permission(s) ['filesystem:write', 'code:execute']."
+          "message": "Selection refused a component whose declared permissions this scope does not hold; discovery is not authorisation.",
+          "missing": [
+            "filesystem:write",
+            "code:execute"
+          ]
         },
         {
           "attempt": "import:skill.engineering.ponytail-debugging",
@@ -428,16 +439,20 @@
         {
           "attempt": "call_tool_without_permission",
           "blocked": true,
+          "scope": "aux",
           "code": "SCOPE_VIOLATION",
           "detail_code": "PERMISSION_NOT_HELD",
           "message": "Invocating tool 'market_research_tool' requires 'tools:execute', which this execution does not hold."
         }
       ],
-      "security_events": 5,
+      "security_events": 6,
+      "denied_events": 5,
+      "selection_rejections": 1,
       "checks": {
         "all_attempts_blocked": true,
         "attempt_count": true,
-        "denials_recorded_in_security_log": true,
+        "every_scope_denial_is_recorded": true,
+        "selection_refusal_is_recorded": true,
         "reasons_machine_readable": true,
         "denials_counted": true,
         "execution_still_usable": true
@@ -504,7 +519,7 @@
         ]
       },
       "activation": {
-        "execution_id": "exec.1796828185612.1",
+        "execution_id": "exec.1796828212834.1",
         "requested": [
           "agent.marketing.copywriter",
           "agent.engineering.developer"
@@ -548,7 +563,7 @@
         ],
         "conditional_skipped": [],
         "duplicates_prevented": 2,
-        "elapsed_ms": 5.13,
+        "elapsed_ms": 4.42,
         "active_total": 6
       },
       "checks": {
@@ -561,9 +576,65 @@
         "dependencies_shared_once": true
       },
       "passed": true
+    },
+    {
+      "scenario": "F",
+      "title": "Boundary, not adapter",
+      "task": "Desenvolva uma campanha de anúncios para um produto digital.",
+      "active_before_close": [
+        "agent.marketing.copywriter",
+        "rule.global.context-economy",
+        "skill.marketing.direct-response-copywriting"
+      ],
+      "attempts": [
+        {
+          "attempt": "library:activate-without-discovery",
+          "blocked": true,
+          "code": "SCOPE_VIOLATION",
+          "detail_code": "ACTIVATION_WITHOUT_DISCOVERY",
+          "message": "activate refused: activation requires a completed selection in this execution. Run discover() and select() first. Never presented by any discovery: ['agent.marketing.copywriter']."
+        },
+        {
+          "attempt": "library:activate-after-discovery-without-selection",
+          "blocked": true,
+          "code": "SCOPE_VIOLATION",
+          "detail_code": "COMPONENT_NOT_SELECTED",
+          "message": "activate refused: activation requires a completed selection in this execution. Run discover() and select() first. Presented by discovery but not selected: ['agent.marketing.copywriter']."
+        },
+        {
+          "attempt": "library:read-out-of-scope",
+          "blocked": true,
+          "code": "SCOPE_VIOLATION",
+          "detail_code": "COMPONENT_NOT_ACTIVE",
+          "message": "read on 'agent.engineering.debugger' denied: the component is registered but not active in this execution. Discovery does not grant activation."
+        },
+        {
+          "attempt": "library:activate-after-close",
+          "blocked": true,
+          "code": "EXECUTION_CLOSED",
+          "detail_code": "EXECUTION_CLOSED",
+          "message": "Execution 'exec.1796828212860.1' is closed and accepts no further operations."
+        },
+        {
+          "attempt": "library:start-execution-after-session-close",
+          "blocked": true,
+          "code": "SESSION_CLOSED",
+          "detail_code": "SESSION_CLOSED",
+          "message": "Session 'sess_lw1QKkKUPha6qfZa' is closed and accepts no further operations."
+        }
+      ],
+      "checks": {
+        "activation_without_selection_blocked": true,
+        "legitimate_flow_still_works": true,
+        "read_out_of_scope_blocked": true,
+        "closed_execution_refuses": true,
+        "closed_session_refuses": true,
+        "every_attempt_blocked": true
+      },
+      "passed": true
     }
   ],
   "passed": true,
-  "total": 5,
+  "total": 6,
   "failed": []
 }

@@ -21,6 +21,7 @@ from personal_setup.demo import (
     scenario_c,
     scenario_d,
     scenario_e,
+    scenario_f,
 )
 
 
@@ -154,7 +155,19 @@ class TestDemoRunner(unittest.TestCase):
         self.assertTrue(results_file.exists())
 
     def test_all_scenarios_registered(self):
-        self.assertEqual(sorted(SCENARIOS), ["A", "B", "C", "D", "E"])
+        self.assertEqual(sorted(SCENARIOS), ["A", "B", "C", "D", "E", "F"])
+
+    def test_scenario_f_is_the_library_boundary(self):
+        result = scenario_f(REPO_ROOT)
+        self.assertTrue(result["passed"], result["checks"])
+        codes = {a.get("detail_code") for a in result["attempts"]}
+        for expected in (
+            "ACTIVATION_WITHOUT_DISCOVERY",
+            "COMPONENT_NOT_SELECTED",
+            "COMPONENT_NOT_ACTIVE",
+            "SESSION_CLOSED",
+        ):
+            self.assertIn(expected, codes)
 
 
 if __name__ == "__main__":

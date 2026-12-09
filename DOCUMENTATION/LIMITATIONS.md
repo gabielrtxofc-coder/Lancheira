@@ -32,6 +32,16 @@ uso de capacidade passa por `Execution`, que é o único objeto entregue ao agen
 quando ele usa a fachada MCP/CLI. A garantia vale exatamente para o que cruza essa
 fronteira.
 
+Dentro dela, três garantias são **impostas no próprio `Execution`**, e portanto
+valem igualmente para a biblioteca, a CLI e o MCP (não dependem de a camada de
+cima lembrar de checar):
+
+- ativação só de componente **selecionado** naquela execução
+  (`COMPONENT_NOT_SELECTED` / `ACTIVATION_WITHOUT_DISCOVERY`);
+- leitura e uso só de componente **ativo** (`COMPONENT_NOT_ACTIVE`);
+- caminho de componente sempre **contido na raiz** do repositório
+  (`PATH_ESCAPES_ROOT`), mesmo que o índice seja adulterado.
+
 **O que cabe ao hospedeiro** (documentado em ADR-006): executar o agente em uma
 visão de filesystem que contenha apenas o runtime, o índice e os arquivos dos
 componentes ativos. Com isso, a leitura direta de componentes não ativos falha
@@ -97,7 +107,8 @@ explícita.
 
 Implementado:
 
-- manifesto das 13 operações no formato de tool definitions;
+- manifesto das 15 operações no formato de tool definitions (inclui
+  `ps_session_info` e `ps_end_session`);
 - servidor stdio linha a linha (`{"method": ..., "params": ...}` →
   `{"ok": ...}`);
 - validação de parâmetros, receipts de ativação, respostas e erros JSON.
@@ -136,6 +147,22 @@ descobriu ali — isso é a garantia operando.
 
 Persistir escopos em disco não foi implementado: exigiria serializar estado de
 execução e traria risco de escopo revivido, o que é pior que a limitação.
+
+**Encerramento agora é um ato do host, não do coletor de lixo.**
+`session.close()` (ou `ps_end_session` no MCP) fecha todas as execuções, revoga
+todos os recibos de descoberta, grava `session.closed` e sela os dois journals
+com um digest encadeado. Depois disso toda operação — inclusive abrir nova
+execução — é recusada com `SESSION_CLOSED`; só `ps_session_info` responde, para
+que o agente possa ver *por quê*.
+
+O que continua **não** garantido:
+
+- o encerramento depende de o host chamá-lo; um host que mantém o processo vivo
+  e nunca fecha mantém a autoridade aberta. O runtime não tem relógio de
+  inatividade nem timeout de sessão (seria política do host);
+- o digest do journal detecta adulteração **se** alguém guardou o valor selado.
+  Um atacante que reescreva o arquivo inteiro *e* o selo não é detectado por
+  comparação local — isso exige assinatura/WORM ou coleta externa.
 
 ---
 

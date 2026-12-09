@@ -67,10 +67,28 @@ def registry_lock_file(root: Path) -> Path:
 
 
 def safe_relpath(root: Path, candidate: str) -> Path:
-    """Resolve ``candidate`` inside ``root``; raise ValueError if it escapes."""
-    p = (root / candidate).resolve()
+    """Resolve ``candidate`` inside ``root``; raise ValueError if it escapes.
+
+    ``Path.resolve()`` follows symlinks, so this also rejects a link that points
+    outside the root.  An absolute ``candidate`` is rejected outright: a relative
+    path is the only thing the index is allowed to carry.
+    """
+    if not candidate or os.path.isabs(candidate):
+        raise ValueError(f"Path must be relative to the repository root: {candidate!r}")
+    base = Path(root).resolve()
+    p = (base / candidate).resolve()
     try:
-        p.relative_to(root.resolve())
-    except ValueError as exc:  # pragma: no cover - defensive
+        p.relative_to(base)
+    except ValueError as exc:
         raise ValueError(f"Path escapes repository root: {candidate}") from exc
     return p
+
+
+def path_is_contained(root: Path, path: Path) -> bool:
+    """True when ``path`` (already resolved) lives inside ``root``."""
+    base = Path(root).resolve()
+    try:
+        Path(path).resolve().relative_to(base)
+    except (ValueError, OSError):
+        return False
+    return True

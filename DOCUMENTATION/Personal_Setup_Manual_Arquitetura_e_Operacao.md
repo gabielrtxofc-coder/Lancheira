@@ -2,7 +2,7 @@
 
 **Versão:** 1.0 (Fase 1 concluída)
 **Spec:** `1.0.0` · **Runtime:** `0.1.0`
-**Status:** infraestrutura funcional e testada. 290 testes automatizados, 5 cenários de demonstração.
+**Status:** infraestrutura funcional e testada. 335 testes automatizados, 17 portões de aceitação, 6 cenários de demonstração.
 
 ---
 
@@ -49,7 +49,7 @@ recebeu as instruções dos outros componentes.
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │  Agent Integration Contract (§9)
 ┌───────────────────────────────▼──────────────────────────────────────┐
-│  Fronteira controlada: McpFacade (13 operações) + Execution API      │
+│  Fronteira controlada: McpFacade (15 operações) + Execution API      │
 │  · valida parâmetros   · exige receipts   · registra recusas         │
 └──────┬───────────────┬───────────────┬───────────────┬───────────────┘
        │               │               │               │
@@ -71,8 +71,11 @@ Três invariantes arquiteturais:
 | Invariante | Onde é imposta |
 |---|---|
 | Descoberta nunca lê instruções | `discovery.py` opera só sobre `registry.components` |
-| I/O de componente existe só no loader | `loader.py` é o único módulo que abre arquivos de componente |
+| I/O de componente existe só no loader | `loader.py` é o único módulo que abre arquivos de componente, e só dentro da raiz |
 | Componente não ativo não é entregue | `Execution._require_active` em toda operação de leitura/uso |
+| **Ativação só decorre de seleção** | `Execution._require_selected` — vale para MCP, CLI e biblioteca |
+| **Sessão encerrada recusa tudo** | `PersonalSetupSession._require_open` e o portão da fachada MCP |
+| **Dependências não ampliam privilégio** | `DependencyResolver` valida permissão de cada dependência antes de propor |
 
 ---
 
@@ -107,12 +110,12 @@ Lancheira/
 ├── RUNTIME/
 │   ├── handlers.py             implementações verificadas das tools
 │   └── demo-results.json       último resultado dos cenários (artefato)
-├── TESTS/                      13 suítes, 290 testes
+├── TESTS/                      14 suítes, 335 testes
 ├── DOCUMENTATION/
 │   ├── AGENT_CONTRACT.md       contrato de integração (vendor-neutral)
 │   ├── METADATA_STANDARD.md    padrão de metadados
 │   ├── LIMITATIONS.md          o que é imposto e o que não é
-│   ├── adr/                    7 decisões arquiteturais
+│   ├── adr/                    12 decisões arquiteturais
 │   └── reports/PHASE1_REPORT.md
 ├── bin/pspec                   CLI
 ├── .gitignore
@@ -545,8 +548,8 @@ register_tool_handler("minha_tool", lambda args: {"ok": True})
 
 ```bash
 cd /path/to/Lancheira
-python3 bin/verify_phase1                   # 10 portões de aceitação, exit 0 = tudo ok
-python3 -m unittest discover -s TESTS -v     # 290 testes
+python3 bin/verify_phase1                   # 17 portões de aceitação, exit 0 = tudo ok
+python3 -m unittest discover -s TESTS -v     # 335 testes
 ./bin/pspec selftest                        # equivalente
 ./bin/pspec demo all                        # 5 cenários
 ./bin/pspec registry validate               # integridade do índice
@@ -557,13 +560,17 @@ python3 -m unittest discover -s TESTS -v     # 290 testes
 | `test_registry.py` | 22 | metadados, schema, ids únicos, duplicatas, drift, consultas |
 | `test_discovery.py` | 23 | análise de tarefa, score, seleção, corte de ruído, permissões |
 | `test_resolver.py` | 18 | obrigatórias, opcionais, condicionais, ciclos, conflitos, duplicatas |
-| `test_loading.py` | 16 | carregamento seletivo, cache, atomicidade, rastreio |
+| `test_loading.py` | 17 | carregamento seletivo, cache, atomicidade, rastreio, portão de seleção |
 | `test_isolation.py` | 20 | escopo, permissões, tools, ciclo de vida, consentimento |
+| `test_phase1_hardening.py` | 40 | ativação sem seleção, ciclo de sessão, entrada hostil no MCP, contenção de caminho, integridade do journal, concorrência, autoridade do CLI |
 | `test_composition.py` | 8 | duas especialidades, permissões por componente, duplicatas |
 | `test_demo_scenarios.py` | 22 | os cinco cenários, verificações de efeito |
 | `test_mcp.py` | 19 | contrato, validação de parâmetros, receipts, auditoria |
 | `test_journal.py` | 13 | append-only, ordenação, redação de segredos |
 | `test_cli.py` | 8 | comandos documentados |
+| `test_security_adversarial.py` | 68 | os três achados da auditoria + autoridade do CLI |
+| `test_concurrency_receipts.py` | 22 | claim atômico do recibo sob threads |
+| `test_mcp_selection_metadata.py` | 34 | seleção usa os metadados da descoberta |
 
 **Qualidade dos testes:** não basta "não lançou exceção". Cada teste de
 mecanismo verifica o *efeito*: quantos arquivos foram lidos, quais ids ficaram
@@ -632,7 +639,12 @@ Manutenção de componentes: ver §10. O manual será mantido na raiz de
 | Escopos e permissões | ✅ grants/requires, perfis, receipts |
 | Contrato documentado | ✅ `AGENT_CONTRACT.md`, MCP + CLI + Python |
 | Cenários A–E | ✅ 5/5 passando |
-| Testes automatizados | ✅ 290/290 |
+| Ativação só após seleção | ✅ imposta em `Execution` (não só na fachada) |
+| Ciclo de vida de sessão | ✅ `close()` encerra execuções, revoga recibos, sela journals |
+| Integridade do journal | ✅ digest encadeado gravado no selo |
+| Testes automatizados | ✅ 335/335 |
+| Portões de aceitação | ✅ 17/17 |
 | Documentação | ✅ este manual + ADRs + relatório |
 
 **Fase 1 concluída.** Nenhuma funcionalidade da Fase 2 ou 3 foi antecipada.
+O registro da passagem de endurecimento (H1–H7) está na §9.1 do relatório.

@@ -60,6 +60,7 @@ class TestScopeEnforcement(unittest.TestCase):
         self.session = self._ctx.__enter__()
         self.execution = self.session.start_execution(MARKETING_TASK)
         self.execution.discover()
+        self.execution.select(None, ids=["agent.marketing.copywriter"])
         self.execution.activate(["agent.marketing.copywriter"])
 
     def tearDown(self):
@@ -149,6 +150,7 @@ class TestToolGate(unittest.TestCase):
         with RealRepoSession() as session:
             execution = session.start_execution(MARKETING_TASK)
             execution.discover()
+            execution.select(None, ids=["agent.marketing.copywriter"])
             execution.activate(["agent.marketing.copywriter"])
             manifest = execution.tool_manifest()
             self.assertEqual(manifest["tools"], [])
@@ -158,6 +160,7 @@ class TestToolGate(unittest.TestCase):
         with RealRepoSession() as session:
             execution = session.start_execution(MARKETING_TASK)
             execution.discover()
+            execution.select(None, ids=["agent.marketing.copywriter"])
             execution.activate(["agent.marketing.copywriter"])
             with self.assertRaises(ScopeViolationError) as ctx:
                 execution.call_tool("market_research_tool", {"category": "a", "question": "b"})
@@ -177,6 +180,7 @@ class TestToolGate(unittest.TestCase):
                 ],
             )
             execution.discover()
+            execution.select(None, ids=["agent.marketing.copywriter"])
             execution.activate(["agent.marketing.copywriter"])
             with self.assertRaises(ScopeViolationError) as ctx:
                 execution.call_tool("market_research_tool", {"category": "a", "question": "b"})
@@ -187,6 +191,7 @@ class TestToolGate(unittest.TestCase):
         with RealRepoSession() as session:
             execution = session.start_execution(MARKETING_TASK)
             execution.discover()
+            execution.select(None, ids=["agent.marketing.copywriter"])
             execution.activate(
                 ["agent.marketing.copywriter"],
                 include_optional_justified_by={"tool.marketing.market-research-tool": "teste"},
@@ -216,8 +221,12 @@ class TestToolGate(unittest.TestCase):
                 ),
             )
             session = repo.session()
-            execution = session.start_execution("tool handler test")
+            execution = session.start_execution(
+                "tool handler test",
+                explicit={"capabilities": ["test-capability"]},
+            )
             execution.discover()
+            execution.select(None, ids=["tool.test.declared-only"])
             execution.activate(["tool.test.declared-only"])
             self.assertIn("declared_only_tool", [t["name"] for t in execution.tool_manifest()["tools"]])
             if "declared_only_tool" in TOOL_HANDLERS:
@@ -242,6 +251,7 @@ class TestExecutionLifecycle(unittest.TestCase):
             first = session.start_execution(MARKETING_TASK)
             second = session.start_execution("Analise e corrija um erro de código")
             first.discover()
+            first.select(None, ids=["agent.marketing.copywriter"])
             second.discover()
             first.activate(["agent.marketing.copywriter"])
             self.assertNotIn("agent.marketing.copywriter", second.active)
@@ -253,6 +263,7 @@ class TestExecutionLifecycle(unittest.TestCase):
         with RealRepoSession() as session:
             execution = session.start_execution(MARKETING_TASK)
             execution.discover()
+            execution.select(None, ids=["agent.marketing.copywriter"])
             execution.activate(["agent.marketing.copywriter"])
             for _ in range(3):
                 try:

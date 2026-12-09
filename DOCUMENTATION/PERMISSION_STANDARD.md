@@ -1,8 +1,9 @@
 # Padrão de Permissões
 
 > Este documento descreve o modelo de autoridade **depois** da remediação de
-> segurança (auditoria independente, achado 1). Ele substitui qualquer
-> descrição anterior em que permissões eram somadas a um perfil. Ver ADR-008.
+> segurança (auditoria independente, achado 1) e do endurecimento H1–H7. Ele
+> substitui qualquer descrição anterior em que permissões eram somadas a um
+> perfil. Ver ADR-008, ADR-012 e ADR-013.
 
 ## 1. O princípio
 
@@ -47,7 +48,13 @@ violação impede o runtime de subir.
 | `default` | + `component:activate` | o padrão; ativa e lê instruções |
 | `analyst` | + `network:http`, `web:search`, `data:read` | pesquisa e análise |
 | `builder` | + `filesystem:read/write`, `tools:execute`, `code:execute` | trabalho de engenharia |
-| `operator` | + `shell:execute` | operação local completa |
+| `operator` | `builder` + `web:search`, `data:read`, `shell:execute` | operação local completa |
+
+`operator` **não é o padrão em lugar nenhum**. O padrão da CLI é `default`; o de
+uma sessão sem política é `restrictive` (só `component:read`,
+`component:activate`, `execution:manage`, `task:intent`). O host da CLI
+(`bin/pspec`) tem teto `builder` e um `grantable` **sem nenhum domínio
+sensível**: `--grant shell:execute` é recusado com `GRANT_NOT_AUTHORISED`.
 
 `execution:manage` aparece em **todos** os perfis porque é a permissão de
 *abrir um escopo*, não de fazer algo dentro dele. Sem ela nenhuma execução
@@ -139,3 +146,37 @@ Ver `LIMITATIONS.md §10`. Em resumo:
 O modelo protege contra **escalada pela superfície do agente**: parâmetros de
 tool call, flags de CLI e argumentos de biblioteca documentados como entrada
 do agente.
+
+
+## 7. Permissão não substitui seleção
+
+Há duas perguntas diferentes, e o runtime as responde em camadas:
+
+| Pergunta | Quem responde | Código de recusa |
+|---|---|---|
+| *Este componente foi escolhido para esta execução?* | `Execution._require_selected` | `ACTIVATION_WITHOUT_DISCOVERY` / `COMPONENT_NOT_SELECTED` |
+| *O escopo tem as permissões que ele declara?* | `enforce_activation` + resolver | `MISSING_GRANTS` / `CONSENT_REQUIRED` / `DEPENDENCY_PERMISSION_BLOCKED` |
+| *O componente está em serviço?* | `_require_available` / loader | `COMPONENT_UNAVAILABLE` (`status: disabled` etc.) |
+
+A ordem é deliberada: seleção → disponibilidade → permissão. Inverter permitiria
+usar a ativação como oráculo ("existe? está ligado? o que exige?") para
+componentes que o agente nem chegou a escolher legitimamente.
+
+Consequência: **ter a permissão não autoriza ativar**. Um `operator` com
+`shell:execute` na mão não ativa nada que não tenha passado por
+`discover → select` naquela execução. E **selecionar não concede permissão**: o
+`select` já recusa candidatos cujas permissões declaradas o escopo não possui.
+
+## 8. Encerramento revoga autoridade
+
+`session.close()` / `ps_end_session`:
+
+1. fecha toda execução aberta (descarrega componentes e revoga seus recibos);
+2. varre recibos que sobreviveram à execução;
+3. grava `session.closed`;
+4. sela os journals com digest encadeado;
+5. a partir daí **toda** operação falha com `SESSION_CLOSED` — só
+   `ps_session_info` responde, para explicar o motivo.
+
+Sem isso, "a sessão terminou" era uma suposição sobre o ciclo de vida do
+processo, não um fato verificável.

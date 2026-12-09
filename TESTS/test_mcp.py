@@ -285,8 +285,11 @@ class TestNoReceiptWaiver(FacadeTestCase):
         finally:
             del os.environ["PERSONAL_SETUP_ALLOW_UNDISCOVERED_ACTIVATION"]
         self.assertFalse(after["ok"], after)
+        # Discovery *presented* the component (so it is not "undiscovered"), but
+        # nothing selected it -- which is exactly the distinction the two codes
+        # carry.  Either way the env var changes nothing.
         self.assertEqual(
-            after["error"]["details"]["detail_code"], "ACTIVATION_WITHOUT_DISCOVERY"
+            after["error"]["details"]["detail_code"], "COMPONENT_NOT_SELECTED"
         )
         events = [e["event"] for e in self.session.journal.read(execution_id=execution_id)]
         self.assertNotIn("contract.receipts_waived", events)

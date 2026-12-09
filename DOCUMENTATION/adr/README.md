@@ -17,6 +17,8 @@ escondido no código ou em conversas.
 | [009](ADR-009-discovery-receipts.md) | Recibos de descoberta com identidade verificável | aceita |
 | [010](ADR-010-discovery-payload-ownership.md) | O payload da descoberta pertence ao runtime | aceita |
 | [011](ADR-011-atomic-receipt-claim.md) | Recibo reivindicado atomicamente, antes da seleção | aceita |
+| [012](ADR-012-selection-authorises-activation.md) | Seleção é a autorização da ativação (imposta em `Execution`) | aceita |
+| [013](ADR-013-session-lifecycle-and-journal-seal.md) | Ciclo de vida da sessão, revogação explícita e selo do journal | aceita |
 
 ## Convenção
 

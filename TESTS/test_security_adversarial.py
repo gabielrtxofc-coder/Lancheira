@@ -584,7 +584,7 @@ class TestDisabledComponents(unittest.TestCase):
         self.repo.add_component(
             cid="skill.t.needs-disabled", ctype="skill", category="testing",
             name="Depends On Disabled", capabilities=["needs-capability"],
-            dependencies=[{"id": "skill.t.disabled", "type": "required"}],
+            dependencies=[{"id": "skill.t.disabled", "kind": "required"}],
             tags=["testing"],
         )
         self.repo.add_component(
@@ -645,11 +645,35 @@ class TestDisabledComponents(unittest.TestCase):
         self.assertEqual([u["id"] for u in result.unavailable], ["skill.t.disabled"])
 
     def test_dependency_resolution_refuses_it(self):
-        """Activation is strict: a required dependency that is disabled is fatal."""
+        """The resolver is strict: a required dependency that is disabled is fatal.
+
+        Tested at the resolver layer on purpose.  Through ``activate`` the
+        selection gate answers first (the dependent can never be selected while
+        its required dependency is unavailable), so the resolver's own refusal
+        would be invisible -- and an untested layer is a broken layer.
+        """
+        from personal_setup.resolver import DependencyResolver
+
         with self.assertRaises(UnavailableComponentError) as ctx:
-            self.execution.activate(["skill.t.needs-disabled"])
+            DependencyResolver(self.session.registry).resolve(
+                ["skill.t.needs-disabled"], strict=True
+            )
         self.assertEqual(ctx.exception.details["detail_code"], "COMPONENT_DISABLED")
         self.assertEqual(ctx.exception.details["required_by"], "skill.t.needs-disabled")
+
+    def test_selection_refuses_the_dependent_so_activation_never_reaches_it(self):
+        """Order matters: the agent is refused *before* it holds a dead end."""
+        found = self.execution.discover(limit=50)
+        selection = self.execution.select(found)
+        self.assertNotIn("skill.t.needs-disabled", [s["id"] for s in selection.selected])
+        with self.assertRaises(ScopeViolationError) as ctx:
+            self.execution.activate(["skill.t.needs-disabled"])
+        self.assertEqual(ctx.exception.details["detail_code"], "COMPONENT_NOT_SELECTED")
+        self.assertIn(
+            "skill.t.needs-disabled", ctx.exception.details["presented_but_not_selected"]
+        )
+        self.assertEqual(self.execution.active, {})
+        self.assertEqual(self.execution.metrics()["files_read"], 0)
 
     def test_plan_reports_it_rather_than_silently_approving(self):
         """plan() is a dry run: it must report the block, not return ok=True."""
@@ -658,13 +682,24 @@ class TestDisabledComponents(unittest.TestCase):
         self.assertEqual([u["id"] for u in result.unavailable], ["skill.t.disabled"])
 
     def test_activation_refuses_it(self):
+        """A disabled component is refused even right after a valid selection."""
+        found = self.execution.discover(limit=50)
+        self.execution.select(found)
         with self.assertRaises(ScopeViolationError) as ctx:
             self.execution.activate(["skill.t.disabled"])
-        self.assertEqual(ctx.exception.details["detail_code"], "COMPONENT_DISABLED")
+        self.assertEqual(ctx.exception.details["detail_code"], "ACTIVATION_WITHOUT_DISCOVERY")
+        self.assertEqual(
+            ctx.exception.details["never_discovered"], ["skill.t.disabled"]
+        )
+        self.assertEqual(self.execution.active, {})
 
     def test_activation_refuses_a_healthy_component_that_depends_on_it(self):
-        with self.assertRaises(UnavailableComponentError):
+        found = self.execution.discover(limit=50)
+        self.execution.select(found)
+        with self.assertRaises(ScopeViolationError) as ctx:
             self.execution.activate(["skill.t.needs-disabled"])
+        self.assertEqual(ctx.exception.details["detail_code"], "COMPONENT_NOT_SELECTED")
+        self.assertEqual(self.execution.active, {})
 
     def test_loader_refuses_it_directly(self):
         with self.assertRaises(UnavailableComponentError) as ctx:
@@ -693,11 +728,23 @@ class TestDisabledComponents(unittest.TestCase):
         self.assertIn("skill.t.healthy", summary["activated"])
 
     def test_dependency_activation_after_selection_refuses_disabled(self):
-        """Even when the parent was legitimately selected, the dep stays blocked."""
+        """Even after a selection, a disabled dependency cannot be pulled in.
+
+        The parent is pinned by id (``ids`` bypasses the relevance floor but not
+        the hard gates); it is still rejected because the dependency is
+        unavailable, and activation refuses the dependency directly too.
+        """
         found = self.execution.discover(limit=50)
-        self.execution.select(found)
-        with self.assertRaises(UnavailableComponentError):
-            self.execution.activate(["skill.t.needs-disabled"])
+        selection = self.execution.select(found, ids=["skill.t.needs-disabled"])
+        self.assertEqual(selection.selected, [])
+        self.assertIn(
+            "dependency_disabled",
+            [b.get("reason") for b in selection.rejected[0].get("blocked", [])],
+        )
+        with self.assertRaises(ScopeViolationError) as ctx:
+            self.execution.activate(["skill.t.disabled"])
+        self.assertEqual(ctx.exception.details["detail_code"], "ACTIVATION_WITHOUT_DISCOVERY")
+        self.assertEqual(self.execution.metrics()["files_read"], 0)
 
     def test_mcp_activation_refuses_it(self):
         facade = McpFacade(self.session)
@@ -953,22 +1000,46 @@ class TestCliParity(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, output)
         self.assertIn("secret:read", output)
 
-    def test_cli_grant_is_bounded_by_the_grantable_set(self):
-        """--grant is the CLI host's explicit grant path; it is still bounded.
+    def test_cli_does_not_hand_itself_shell_or_secret_authority(self):
+        """A command line must not be able to grant itself shell or secrets.
 
-        shell:execute is grantable to the CLI host, so the grant must succeed and
-        be visible in the execution's permission set — proving the fix did not
-        simply forbid all extra permissions.
+        This is the regression test for the defect where the CLI host built its
+        ``grantable`` set as "every operator permission the default profile does
+        not have" -- which is precisely ``shell:execute``, ``code:execute``,
+        ``filesystem:write``... ``pspec run --grant shell:execute`` succeeded and
+        the process ran with a shell permission no operator had asked for.  The
+        CLI host's ceiling is now ``builder`` and its ``grantable`` set contains
+        no sensitive domain at all.
         """
+        for permission in ("shell:execute", "secret:read", "browser:automate"):
+            result = self.run_pspec(
+                "run", "--task", MARKETING_TASK, "--profile", "default",
+                "--grant", permission,
+            )
+            output = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, (permission, output))
+            self.assertIn("GRANT_NOT_AUTHORISED", output, permission)
+
+    def test_cli_grant_is_bounded_by_the_grantable_set(self):
+        """--grant still works for a permission the host legitimately delegates."""
         result = self.run_pspec(
             "run", "--task", MARKETING_TASK, "--profile", "default",
-            "--grant", "shell:execute",
+            "--grant", "tools:execute",
         )
         output = result.stdout + result.stderr
-        # The run itself may not need shell:execute; what matters is that the
-        # grant was not refused.
         self.assertNotIn("GRANT_NOT_AUTHORISED", output)
         self.assertNotIn("PERMISSION_CEILING_EXCEEDED", output)
+        payload = json.loads(result.stdout)
+        self.assertIn("tools:execute", payload["status"]["permissions"]["granted"])
+
+    def test_cli_default_profile_is_not_the_widest(self):
+        """Fail-safe default: a bare `pspec run` must not be an operator run."""
+        result = self.run_pspec("run", "--task", MARKETING_TASK)
+        payload = json.loads(result.stdout)
+        granted = payload["status"]["permissions"]["granted"]
+        self.assertNotIn("filesystem:write", granted)
+        self.assertNotIn("code:execute", granted)
+        self.assertIn("component:read", granted)
 
     def test_cli_grant_outside_authority_is_refused(self):
         result = self.run_pspec(

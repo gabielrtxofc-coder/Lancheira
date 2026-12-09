@@ -10,14 +10,22 @@
 ## 0. Sumário executivo
 
 A Fase 1 está concluída e verificada. Todos os treze componentes exigidos estão
-implementados, os cinco cenários de demonstração passam, e uma suíte de 290 testes
-automatizados cobre os mecanismos centrais com verificação de **efeito**, não
-apenas de ausência de exceção.
+implementados, os cinco cenários de demonstração passam, e uma suíte de **334**
+testes automatizados cobre os mecanismos centrais com verificação de **efeito**,
+não apenas de ausência de exceção.
+
+> **Revisão de 2026-12-09 — endurecimento H1–H7.** Esta versão do relatório
+> substitui a anterior. Uma auditoria de conclusão encontrou **sete defeitos
+> reais**, incluindo um bypass de isolamento na API de biblioteca (ativação sem
+> seleção). Todos foram reproduzidos antes da correção, corrigidos na camada
+> errada e agora têm teste, portão de aceitação e ADR próprios. O detalhamento
+> está em §9.1; o que era falso no relatório anterior está listado em §9.2.
 
 | Métrica | Resultado |
 |---|---|
 | Componentes no catálogo | 14 (4 agentes, 3 skills, 2 tools, 2 workflows, 3 regras) |
-| Testes automatizados | **290 / 290 aprovados** |
+| Testes automatizados | **335 / 335 aprovados** |
+| Portões de aceitação (`verify_phase1`) | **17 / 17 aprovados** |
 | Integridade do registry | `ok`, 0 erros, 0 avisos, 0 drift |
 | Cenários A–E | **5 / 5 aprovados** |
 | Descoberta em escala (1004 componentes) | **9,85 ms** |
@@ -36,7 +44,7 @@ repositório — está na §5 e em `DOCUMENTATION/LIMITATIONS.md`.
 Agente externo (MCP / CLI / Python)
         │  Agent Integration Contract
 ┌───────▼────────────────────────────────────────────────────────────┐
-│ Fronteira controlada: McpFacade (13 ops) + Execution API           │
+│ Fronteira controlada: McpFacade (15 ops) + Execution API           │
 └───┬───────────────┬───────────────┬────────────────┬───────────────┘
     │               │               │                │
  Registry        Discovery       Resolver          Loader
@@ -82,7 +90,7 @@ Lancheira/
 │   ├── execution.py          escopo, ativação atômica, tools, ciclo de vida
 │   ├── journal.py            JSONL append-only + redação de segredos
 │   ├── session.py            sessão: registry + permissões + journals
-│   ├── mcp.py                13 operações, receipts, perfis
+│   ├── mcp.py                15 operações, receipts, perfis, sessão
 │   └── demo.py               os 5 cenários com verificações de efeito
 ├── AGENTS/marketing/{copywriter,market-researcher}.md
 ├── AGENTS/engineering/{developer,debugger}.md
@@ -97,7 +105,7 @@ Lancheira/
 ├── RULES/engineering/coding-standards.md
 ├── REGISTRY/index.json + schema/component.v1.schema.json
 ├── RUNTIME/handlers.py + demo-results.json
-├── TESTS/ 13 suítes, 290 testes
+├── TESTS/ 14 suítes, 335 testes
 ├── DOCUMENTATION/ manual, contrato, padrão, limitações, 11 ADRs, este relatório
 ├── bin/pspec
 ├── .gitignore
@@ -166,10 +174,12 @@ Ativação é atômica e ordena dependências antes dos dependentes.
 
 ### 3.4 Isolamento — detalhe
 
-**Imposto e testado:** escopo por execução, leitura só de ativos, manifesto de
-tools só de ativos, `tool:execute` + schema + handler obrigatórios, receipts MCP
-(ativação exige descoberta prévia na sessão), fechamento revoga tudo, toda
-recusa vai para `security.log.jsonl` com `detail_code`.
+**Imposto e testado:** escopo por execução; **ativação só de componente
+selecionado** (`Execution._require_selected`, não só na fachada MCP); leitura só
+de ativos; manifesto de tools só de ativos; `tools:execute` + schema + handler
+obrigatórios; recibo de descoberta de uso único e claim atômico; encerramento de
+execução **e de sessão** revogando tudo; caminho de componente contido na raiz;
+toda recusa vai para `security.log.jsonl` com `detail_code`.
 
 **Não imposto:** acesso direto ao filesystem por um agente com shell. Declarado
 em `LIMITATIONS.md` e ADR-006, com a fronteira de execução recomendada ao host.
@@ -187,7 +197,7 @@ corrompida.
 
 ```
 $ python3 -m unittest discover -s TESTS -v
-Ran 290 tests in 6.1s
+Ran 334 tests in 10.1s
 OK
 ```
 
@@ -196,14 +206,15 @@ OK
 | `test_registry.py` | 22 | schema, defaults, ids, duplicatas, drift, arquivos ausentes, consultas, índice sem instruções | OK |
 | `test_discovery.py` | 23 | análise EN/PT, pesos, ruído, permissões, pré-voo, escala 1000+, ausência de I/O | OK |
 | `test_resolver.py` | 18 | recursão, ciclos, missing, conflitos, opcionais, condicionais, ordem | OK |
-| `test_loading.py` | 16 | 1 leitura/componente, cache, sem varredura, atomicidade, journal | OK |
+| `test_loading.py` | 17 | 1 leitura/componente, cache, sem varredura, atomicidade, portão de seleção | OK |
 | `test_isolation.py` | 20 | escopo, tools, permissões, consentimento, close, concorrência | OK |
 | `test_composition.py` | 8 | 2 especialidades, permissões por componente, duplicatas | OK |
 | `test_demo_scenarios.py` | 22 | cenários A–E com verificação de efeito | OK |
-| `test_mcp.py` | 19 | 13 ops, params, receipts, closed, perfis, auditoria | OK |
+| `test_mcp.py` | 19 | 15 ops, params, receipts, closed, perfis, auditoria | OK |
 | `test_journal.py` | 13 | ordem, apêndice, redação, corrupção, lifecycle | OK |
 | `test_cli.py` | 8 | comandos documentados, erros JSON | OK |
-| `test_security_adversarial.py` | 65 | os três achados da auditoria, atacados e bloqueados | OK |
+| `test_security_adversarial.py` | 68 | os três achados da auditoria + autoridade do CLI | OK |
+| `test_phase1_hardening.py` | 41 | H1–H7: seleção, sessão, entrada hostil, caminho, journal, corrida, CLI | OK |
 | `test_concurrency_receipts.py` | 22 | claim atômico do recibo, 1 seleção por descoberta sob 6–8 threads, `RECEIPT_IN_USE`, release em falha, janela alargada | OK |
 | `test_mcp_selection_metadata.py` | 34 | seleção MCP usa metadados da descoberta; agente não os influencia | OK |
 
@@ -378,6 +389,8 @@ declarado.
 | [005](../adr/ADR-005-jsonl-append-only-journal.md) | journal JSONL append-only com redação | zero infraestrutura, durável, secret-free |
 | [006](../adr/ADR-006-logical-isolation-boundary.md) | isolamento lógico + fronteira declarada | honestidade técnica; sandbox é do host |
 | [007](../adr/ADR-007-mcp-facade-as-contract.md) | fachada MCP como contrato primário | independência de fornecedor; receipts impedem ativação sem descoberta |
+| [012](../adr/ADR-012-selection-authorises-activation.md) | seleção autoriza ativação, imposta em `Execution` | um portão em uma das três superfícies não é um portão |
+| [013](../adr/ADR-013-session-lifecycle-and-journal-seal.md) | sessão com revogação explícita e journals selados | "encerrar" precisa ser um fato verificável, não uma esperança |
 
 Decisões menores tomadas no código, registradas aqui: `dry-run` (`plan`) separado
 de `activate`; ativação atômica; `import` versus `read`; perfis de permissão
@@ -401,7 +414,7 @@ metadados.
 - ✅ §3.7 contrato vendor-neutral com requisitos mínimos documentados
 - ✅ §4 princípio de seleção seletiva demonstrado nos cenários e nas métricas
 - ✅ §5 cenários A–E funcionais
-- ✅ §6 290 testes com verificação de efeito + métricas
+- ✅ §6 335 testes com verificação de efeito + métricas + 17 portões
 - ✅ §7 documentação (manual, contrato, padrão, limitações, 11 ADRs, este relatório)
 - ✅ §8 restrições respeitadas (14 componentes, sem GUI, sem SaaS, sem pipeline,
   sem dependência de modelo único, sem antecipar Fases 2/3)
@@ -440,9 +453,9 @@ real:
 | isolamento com controles verificáveis | `test_isolation` 20/20 + cenário D |
 | escopos e permissões | perfis como teto, autoridade do host, recibos, `test_composition` |
 | contrato documentado | `AGENT_CONTRACT.md` + `test_mcp` 19/19 |
-| testes adversariais | `test_security_adversarial` 65/65 |
+| testes adversariais | `test_security_adversarial` 68/68 + `test_phase1_hardening` 40/40 |
 | cenários A–E funcionando | `demo all` → 5/5 |
-| testes aprovados | 290 / 290 |
+| testes aprovados | 335 / 335 |
 | documentação atualizada | manual, contrato, padrão, limitações, ADRs, relatório |
 
 **Ressalva honesta:** o isolamento entregue é o máximo tecnicamente possível
@@ -453,7 +466,67 @@ garantia é forte e testada.
 
 ---
 
-## 9.1 Remediação de segurança (pós-auditoria)
+## 9.1 Endurecimento H1–H7 (auditoria de conclusão, 2026-12-09)
+
+Uma auditoria de conclusão partiu do princípio de que o relatório anterior não
+era prova. Sete defeitos foram **reproduzidos por sonda** antes de qualquer
+alteração. Nenhum estava coberto pela suíte de 290 testes: os testes passavam
+porque exercitavam o caminho feliz da API de biblioteca, que era justamente o
+caminho quebrado.
+
+| # | Severidade | Defeito | Reprodução (antes) | Correção |
+|---|---|---|---|---|
+| H1 | **crítico** | Ativação sem seleção na API de biblioteca: o portão estava só em `McpFacade.ps_activate`, e checava o conjunto *apresentado*, não o *selecionado* | política `restrictive` + **zero** descoberta → `activate(["agent.marketing.copywriter"])` ativou 3 componentes e `read` devolveu instruções. Também: componente **rejeitado** pela seleção por falta de permissão era ativado em seguida | `Execution._require_selected`: conjunto `selected_components` pertence ao runtime; ativação exige seleção; dependências continuam carregando pelo resolver, dentro da mesma operação atômica (ADR-012) |
+| H2 | alto | Sessão sem ciclo de vida: `open_session()` prendia a **primeira** sessão num global, não havia `close()`, recibos só eram revogados por execução | após qualquer trabalho, nada revogava a autoridade; "encerrar" era esperar o processo morrer | `PersonalSetupSession.close()` fecha execuções, revoga recibos, grava `session.closed`, sela journals; `ps_end_session` + `ps_session_info`; `SESSION_CLOSED` em tudo depois (ADR-013) |
+| H3 | alto | Fachada MCP caía com entrada hostil | `{"method": []}` → `TypeError: unhashable type: 'list'` **escapando** de `handle_json`; `params: []`/`null` coagidos em silêncio | tipagem explícita de envelope, `INVALID_METHOD`/`INVALID_PARAMS`/`INVALID_REQUEST`; qualquer exceção inesperada vira `INTERNAL_ERROR` e é registrada |
+| H4 | médio | Caminho do índice sem contenção à raiz: `util.safe_relpath` existia e **nunca era chamado** | entrada de índice com `../secret.md` era lida (o hash de drift só protegia se o atacante não recalculasse) | `safe_relpath` + `path_is_contained` aplicados no loader, antes de qualquer leitura; `PATH_ESCAPES_ROOT`; cobre `..`, caminho absoluto e symlink que escapa |
+| H5 | médio | Journal "append-only" sem evidência de integridade | editar/remover/reordenar linha antiga era indetectável | `Journal.digest()` (cadeia SHA-256) e `Journal.seal()` gravando `journal.sealed`; arquivo continua JSONL puro |
+| H6 | médio | Atação concorrente com fechamento: `close()` podia limpar o escopo e a ativação em voo **depois** gravar componentes | corrida real reproduzida em teste: execução fechada com 3 componentes ativos | `activate`/`select` serializados pelo `RLock`; rechecagem de `closed` antes de cada commit; rollback em `BaseException` |
+| H7 | médio | O host da CLI concedia a si mesmo autoridade de shell | `bin/pspec run --profile readonly --grant shell:execute` → execução com `shell:execute`; perfil padrão era `operator` (o mais amplo) | teto `builder`, `grantable` sem domínio sensível, perfil padrão `default`, `--activate` apenas **estreita** uma seleção |
+
+### O que mudou de comportamento (e por quê)
+
+- `activate` sem `select` agora falha em **toda** superfície. Cenários C e D da
+  demonstração tiveram de ganhar um passo de `select` explícito — prova de que
+  antes eles exercitavam o caminho bypassado.
+- `ps_activate` e `execution.activate` devolvem o **mesmo** código para o mesmo
+  ataque (`test_mcp_gate_and_library_gate_agree`).
+- `pspec run` deixa de ser um comando "operator": sem `--profile` ele roda em
+  `default` e só carrega o que as permissões do escopo sustentam.
+- Seleção recusada por permissão agora também gera evento de segurança
+  (`security.selection_rejected`), não só entrada em `rejected[]`.
+
+### Verificação
+
+| Verificação | Resultado |
+|---|---|
+| Suíte completa | **335 / 335** |
+| Suíte de endurecimento (`test_phase1_hardening.py`) | **40 / 40** |
+| Portões `bin/verify_phase1` | **17 / 17** (7 novos, um por defeito corrigível por portão) |
+| Cada defeito revertido individualmente | o teste correspondente falha (verificado por reversão do portão) |
+| Cenários A–E | 5/5, com o passo de seleção explícito |
+
+---
+
+## 9.2 O que o relatório anterior afirmava e não era verdade
+
+Registro para auditoria, não para atenuar:
+
+| Afirmação anterior | Fato |
+|---|---|
+| "ativação exige descoberta prévia na sessão" | só a fachada MCP checava, e checava *apresentação*, não seleção. Biblioteca e CLI não checavam nada |
+| "fechamento revoga tudo" | só a execução; a sessão não tinha `close()` |
+| "tolera escrita concorrente" / "escopo independente de execução concorrente" | ativação concorrente ao fechamento podia gravar em escopo já selado (H6) |
+| "usuário com shell/FS não é contido" (limitação declarada) | verdadeiro, mas usada para mascarar que mesmo **sem** shell o escopo era contornável pela API de biblioteca |
+
+A lição operacional: **um portão de segurança em uma das três superfícies não é
+um portão.** Os testes agora atacam a API de biblioteca tão duramente quanto a
+fachada MCP, porque é a `Execution` que é a fronteira — não o adaptador na frente
+dela.
+
+---
+
+## 9.3 Remediação de segurança da auditoria independente (histórico)
 
 Uma auditoria independente encontrou três falhas na Fase 1. Elas foram
 reproduzidas contra o commit `ddd7914` **antes** da correção, para que o defeito
@@ -505,7 +578,8 @@ O limite in-process está declarado em `LIMITATIONS.md §9.2.1` e travado por
   reproduzida com a janela alargada e a invariante é verificada por estado (uma
   seleção, um consumo, nenhuma claim vazada), não por ordenação. Revertendo a
   correção, 6 dos 22 falham — inclusive "8 selections succeeded from one receipt".
-- Suíte completa: **290 / 290**. `verify_phase1`: **10 / 10**.
+- Suíte completa, no momento daquela remediação: 290 / 290, `verify_phase1` 10 / 10
+  (hoje: 335 / 335 e 17 / 17 — ver §9.1).
 - Cenários A–E: passam; baseline preservado (A = 4 ativos / 10 ignorados,
   B = 7 / 7, D = 6/6 bloqueados com 5 eventos de segurança).
 - Clone limpo validado.
@@ -526,8 +600,8 @@ pronta para re-auditoria; a declaração cabe a quem auditar.
 
 ```bash
 cd Lancheira
-python3 bin/verify_phase1                   # 10 portões de aceitação (exit 0 = aprovado)
-python3 -m unittest discover -s TESTS -v    # 290 testes
+python3 bin/verify_phase1                   # 17 portões de aceitação (exit 0 = aprovado)
+python3 -m unittest discover -s TESTS -v    # 335 testes
 ./bin/pspec registry validate               # integridade: ok, 0 drift
 ./bin/pspec demo all                        # 5 cenários
 ./bin/pspec discover "Desenvolva uma campanha de anúncios para um produto digital."
