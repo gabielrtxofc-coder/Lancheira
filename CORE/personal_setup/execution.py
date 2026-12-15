@@ -18,14 +18,13 @@ Security model (read carefully)
 - closing the execution revokes all active components; closed executions
   reject every operation.
 
-**NOT enforced** (host-dependent — documented in LIMITATIONS.md):
+**Out of scope** (see ADR-014 and LIMITATIONS.md):
 
-- an agent that has direct filesystem access can still read any file, including
-  components that are not active.  The runtime cannot stop that;
-- an agent that owns an unrestricted shell has capabilities the runtime did not
-  grant.  A host that wants real isolation must run the agent with an OS-level
-  sandbox whose filesystem view contains only the active component files plus
-  the runtime.
+- OS-level sandboxing of the agent (filesystem views, containers, seccomp,
+  VMs).  Lancheira is a capability library: it never manages the environment
+  the agent already works in.  An agent with direct filesystem access can read
+  files the runtime would refuse to *serve*; the runtime's guarantees are
+  about what passes through its own boundary.
 """
 
 from __future__ import annotations
@@ -50,7 +49,7 @@ from .errors import (
 from .loader import ComponentLoader, register_loader, unregister_loader
 from .permissions import PermissionSet, enforce_activation
 from .resolver import DependencyResolver, ResolutionResult
-from .session import PersonalSetupSession
+from .runtime import PersonalSetupRuntime
 from .task import HeuristicTaskAnalyzer, TaskAnalyzer, TaskSpec
 
 TOOL_HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
@@ -80,7 +79,7 @@ class ActiveComponent:
 class Execution:
     def __init__(
         self,
-        session: PersonalSetupSession,
+        runtime: PersonalSetupRuntime,
         task: TaskSpec,
         *,
         execution_id: str | None = None,
@@ -89,14 +88,14 @@ class Execution:
         analyzer: TaskAnalyzer | None = None,
         notes: str = "",
     ):
-        if not session.permissions.holds("execution:manage"):
+        if not runtime.permissions.holds("execution:manage"):
             raise PermissionDeniedError(
                 "Caller lacks 'execution:manage'; cannot start an execution.",
                 details={"detail_code": "MISSING_EXECUTE_PERMISSION", "permission": "execution:manage"},
             )
-        self.session = session
+        self.runtime = runtime
         self.task = task
-        self.execution_id = execution_id or session.new_execution_id()
+        self.execution_id = execution_id or runtime.new_execution_id()
         self.permissions_profile = permissions_profile
 
         # ------------------------------------------------------------------
@@ -104,7 +103,7 @@ class Execution:
         # never from the caller.  ``permissions`` is a request, which may only
         # narrow what the host already allows.
         # ------------------------------------------------------------------
-        policy = session.policy
+        policy = runtime.policy
         if not policy.allows_profile(permissions_profile):
             raise AuthorityError(
                 f"Profile {permissions_profile!r} is not permitted by this host policy.",
@@ -116,9 +115,9 @@ class Execution:
                 },
             )
         # The ceiling is the profile (bounded by the host authority) plus any
-        # permissions the host explicitly granted to this session.
+        # permissions the host explicitly granted to this runtime.
         ceiling = policy.ceiling_for(
-            permissions_profile, extra=sorted(session.granted_permissions)
+            permissions_profile, extra=sorted(runtime.granted_permissions)
         )
         if permissions is None:
             # No explicit request: the profile *is* the request.  A host policy that
@@ -167,7 +166,7 @@ class Execution:
         self.notes = notes
         self.closed = False
         self._lock = threading.RLock()
-        self.loader = ComponentLoader(session.registry, session.root)
+        self.loader = ComponentLoader(runtime.registry, runtime.root)
         register_loader(self.loader)
         self.active: dict[str, ActiveComponent] = {}
         self.imports: dict[str, dict[str, Any]] = {}
@@ -187,8 +186,8 @@ class Execution:
         }
         self.started_at = time.time()
         self._analyzer = analyzer or HeuristicTaskAnalyzer()
-        session.register_execution(self)
-        session.journal.write(
+        runtime.register_execution(self)
+        runtime.journal.write(
             "execution.started",
             self.execution_id,
             task=self.task.to_dict(),
@@ -196,7 +195,7 @@ class Execution:
             permission_ceiling=sorted(self.permission_ceiling.granted),
             permissions_profile=permissions_profile,
             policy=policy.fingerprint,
-            caller=session.caller.to_dict(),
+            caller=runtime.caller.to_dict(),
             notes=notes,
         )
 
@@ -204,7 +203,7 @@ class Execution:
 
     def _require_open(self) -> None:
         if self.closed:
-            self.session.security_log.write(
+            self.runtime.security_log.write(
                 "execution.closed_operation_attempt",
                 self.execution_id,
                 action="denied",
@@ -220,7 +219,7 @@ class Execution:
         }
         self.denials.append(record)
         self.counters["denied_operations"] += 1
-        self.session.security_log.write(
+        self.runtime.security_log.write(
             "security.denied",
             self.execution_id,
             code=code,
@@ -228,7 +227,7 @@ class Execution:
             component_id=component_id,
             **details,
         )
-        self.session.journal.write(
+        self.runtime.journal.write(
             "operation.denied",
             self.execution_id,
             code=code,
@@ -258,7 +257,7 @@ class Execution:
         it must fail with a clear denial rather than a downstream KeyError.
         """
         try:
-            record = self.session.registry.get(component_id)
+            record = self.runtime.registry.get(component_id)
         except PersonalSetupError:
             self._deny(
                 "UNKNOWN_COMPONENT",
@@ -281,7 +280,7 @@ class Execution:
     def _require_active(self, component_id: str, *, operation: str) -> ActiveComponent:
         active = self.active.get(component_id)
         if active is None:
-            known = component_id in self.session.registry
+            known = component_id in self.runtime.registry
             code = "COMPONENT_NOT_ACTIVE" if known else "UNKNOWN_COMPONENT"
             self._deny(
                 code,
@@ -319,12 +318,12 @@ class Execution:
         spec = self._ensure_task_spec(text, explicit)
         started = time.perf_counter()
         result = discover(
-            self.session.registry, spec, limit=limit, min_score=min_score, types=types, category=category
+            self.runtime.registry, spec, limit=limit, min_score=min_score, types=types, category=category
         )
         self.timings["discovery_ms"] = round((time.perf_counter() - started) * 1000, 2)
         # A discovery is only meaningful if it is identifiable.  The receipt is
-        # minted here, server-side, and bound to this execution+session.
-        receipt = self.session.issue_discovery_receipt(
+        # minted here, server-side, and bound to this execution+runtime.
+        receipt = self.runtime.issue_discovery_receipt(
             execution_id=self.execution_id,
             component_ids=[c.id for c in result.candidates],
             # The runtime keeps the discovery's own metadata, keyed by the receipt.
@@ -340,7 +339,7 @@ class Execution:
         # ``COMPONENT_NOT_SELECTED`` vs ``ACTIVATION_WITHOUT_DISCOVERY``.  It is
         # an audit/explanation set -- it authorises nothing.
         self.discovered_components |= {c.id for c in result.candidates}
-        self.session.journal.write(
+        self.runtime.journal.write(
             "task.discovered",
             self.execution_id,
             task_id=spec.task_id,
@@ -442,10 +441,10 @@ class Execution:
         # so two concurrent selections cannot both proceed on one receipt.
         claimed = False
         if receipt_token:
-            receipt = self.session.receipts.claim(
+            receipt = self.runtime.receipts.claim(
                 receipt_token,
                 execution_id=self.execution_id,
-                session_id=self.session.session_id,
+                runtime_id=self.runtime.runtime_id,
             )
             claimed = True
         else:
@@ -453,10 +452,10 @@ class Execution:
             if pending is not None:
                 # Same claim discipline: taking the latest discovery is still a
                 # claim, so a concurrent select() on the same receipt is refused.
-                receipt = self.session.receipts.claim(
+                receipt = self.runtime.receipts.claim(
                     pending.token,
                     execution_id=self.execution_id,
-                    session_id=self.session.session_id,
+                    runtime_id=self.runtime.runtime_id,
                 )
                 claimed = True
             else:
@@ -464,7 +463,7 @@ class Execution:
             if receipt is None:
                 raise ReceiptError(
                     "Selection requires a discovery performed in this execution. "
-                    "Call discover() (ps_discover) first; a caller-supplied id list "
+                    "Call discover() first; a caller-supplied id list "
                     "is not a substitute for discovery.",
                     details={"detail_code": "RECEIPT_REQUIRED",
                              "execution_id": self.execution_id},
@@ -478,7 +477,7 @@ class Execution:
             # score and reasons come from here -- never from the caller's objects and
             # never from the caller's arguments.
             trusted: dict[str, Candidate] = {
-                c.id: c for c in self.session.receipts.candidates(receipt.token)
+                c.id: c for c in self.runtime.receipts.candidates(receipt.token)
             }
             if not trusted:
                 # Two distinct cases, deliberately not conflated:
@@ -515,7 +514,7 @@ class Execution:
                 not_presented.extend(cid for cid in requested if cid not in presented)
                 requested = [cid for cid in requested if cid in presented]
             if not_presented:
-                self.session.security_log.write(
+                self.runtime.security_log.write(
                     "security.selection_rejected",
                     self.execution_id,
                     detail_code="CANDIDATE_NOT_DISCOVERED",
@@ -544,7 +543,7 @@ class Execution:
                     continue
                 kept.append(authoritative)
             if rejected_ids:
-                self.session.security_log.write(
+                self.runtime.security_log.write(
                     "security.selection_rejected",
                     self.execution_id,
                     detail_code="CANDIDATE_NOT_DISCOVERED",
@@ -557,7 +556,7 @@ class Execution:
             # caller and never from bare ids:
             #  * the caller supplied candidate objects -> those, restricted to the
             #    presented set above;
-            #  * the caller named ids (``requested``/``ids``, the MCP path) -> the
+            #  * the caller named ids (``requested``/``ids``) -> the
             #    trusted payload entries for exactly those ids;
             #  * the caller supplied neither -> the whole trusted payload.  Without
             #    this, ``types``/``categories`` could never be used on their own:
@@ -583,7 +582,7 @@ class Execution:
                 )
 
             result = select(
-                self.session.registry,
+                self.runtime.registry,
                 kept,
                 permissions=self.permissions,
                 ids=ids,
@@ -605,7 +604,7 @@ class Execution:
             }
             for rej in result.rejected:
                 if rej.get("reason") in security_relevant:
-                    self.session.security_log.write(
+                    self.runtime.security_log.write(
                         "security.selection_rejected",
                         self.execution_id,
                         detail_code=str(rej.get("detail_code") or rej.get("reason")),
@@ -634,12 +633,12 @@ class Execution:
             if result.selected:
                 self._consume_discovery(receipt)
             elif claimed:
-                self.session.receipts.release(receipt.token)
+                self.runtime.receipts.release(receipt.token)
             self.discovered_components |= presented
             # The authorisation set for activation: only what selection chose.
             # Recorded here, by the runtime, from the runtime's own result.
             self.selected_components |= {s["id"] for s in result.selected}
-            self.session.journal.write(
+            self.runtime.journal.write(
                 "task.selected",
                 self.execution_id,
                 selected=[s["id"] for s in result.selected],
@@ -652,7 +651,7 @@ class Execution:
 
         except BaseException:
             if claimed:
-                self.session.receipts.release(receipt.token)
+                self.runtime.receipts.release(receipt.token)
             raise
 
     # -- discovery bookkeeping -------------------------------------------
@@ -662,7 +661,7 @@ class Execution:
         pending = [
             r for r in self._pending_discoveries.values()
             if r.execution_id == self.execution_id
-            and r.session_id == self.session.session_id
+            and r.runtime_id == self.runtime.runtime_id
             and not r.is_expired()
         ]
         if not pending:
@@ -671,7 +670,7 @@ class Execution:
 
     def _consume_discovery(self, receipt) -> None:
         self._pending_discoveries.pop(receipt.token, None)
-        self.session.receipts.mark_consumed(receipt.token, self.execution_id)
+        self.runtime.receipts.mark_consumed(receipt.token, self.execution_id)
 
     # -- dependency preview ----------------------------------------------
 
@@ -681,14 +680,14 @@ class Execution:
         self._require_permission("component:read", operation="plan")
         for cid in component_ids:
             self._require_available(cid, operation="plan")
-        resolver = DependencyResolver(self.session.registry)
+        resolver = DependencyResolver(self.runtime.registry)
         result = resolver.resolve(
             component_ids,
             permissions=self.permissions,
             context=self._resolution_context(),
             strict=False,
         )
-        self.session.journal.write(
+        self.runtime.journal.write(
             "dependencies.planned",
             self.execution_id,
             requested=component_ids,
@@ -720,7 +719,7 @@ class Execution:
 
         Every id that is not in :attr:`selected_components` is refused.  This is
         the boundary that makes "não selecionado" mean something for *every*
-        caller, not just for the MCP facade: the library API, the CLI and any
+        caller, not just for one surface: the library API, the CLI and any
         future transport all go through this method.
 
         Discovery alone is not enough: the discovery *presents* candidates, the
@@ -790,7 +789,7 @@ class Execution:
         if not component_ids:
             raise PersonalSetupError("EMPTY_ACTIVATION", "activation requires at least one component id.")
         started = time.perf_counter()
-        registry = self.session.registry
+        registry = self.runtime.registry
         unique: list[str] = []
         duplicates_in_request = 0
         for cid in component_ids:
@@ -842,13 +841,13 @@ class Execution:
         except PersonalSetupError as exc:
             self.denials.append({"operation": "activate", **exc.to_dict()})
             self.counters["denied_operations"] += 1
-            self.session.security_log.write(
+            self.runtime.security_log.write(
                 "security.activation_failed",
                 self.execution_id,
                 code=exc.code,
                 details=exc.details,
             )
-            self.session.journal.write(
+            self.runtime.journal.write(
                 "activation.failed", self.execution_id, requested=unique, error=exc.to_dict()
             )
             raise
@@ -898,7 +897,7 @@ class Execution:
         elapsed = round((time.perf_counter() - started) * 1000, 2)
         self.timings["activation_ms"] = elapsed
         for comp in newly:
-            self.session.register_receipt(comp.id, self.execution_id)
+            self.runtime.register_receipt(comp.id, self.execution_id)
         summary = {
             "execution_id": self.execution_id,
             "requested": unique,
@@ -912,7 +911,7 @@ class Execution:
             "elapsed_ms": elapsed,
             "active_total": len(self.active),
         }
-        self.session.journal.write("components.activated", self.execution_id, **summary)
+        self.runtime.journal.write("components.activated", self.execution_id, **summary)
         return summary
 
     def deactivate(self, component_id: str, *, cascade: bool = False) -> dict[str, Any]:
@@ -941,7 +940,7 @@ class Execution:
             self.active.pop(cid, None)
             self.loader.unload(cid)
             self.selected_components.discard(cid)
-        self.session.journal.write(
+        self.runtime.journal.write(
             "components.deactivated", self.execution_id, removed=removed, cascade=cascade
         )
         return {"removed": removed, "active_total": len(self.active)}
@@ -959,7 +958,7 @@ class Execution:
         if section:
             normalized = {k.lower(): v for k, v in loaded.sections.items()}
             if section.lower() not in normalized:
-                self.session.journal.write(
+                self.runtime.journal.write(
                     "component.section_missing",
                     self.execution_id,
                     component=component_id,
@@ -972,7 +971,7 @@ class Execution:
                     {"component_id": component_id, "section": section},
                 )
             body = normalized[section.lower()]
-        self.session.journal.write(
+        self.runtime.journal.write(
             "component.read",
             self.execution_id,
             component=component_id,
@@ -1007,7 +1006,7 @@ class Execution:
     def _tool_manifests(self) -> list[dict[str, Any]]:
         manifests: list[dict[str, Any]] = []
         for active in self.active.values():
-            for entry in (active.metadata.get("entrypoints") or {}).get("mcp", []) or []:
+            for entry in (active.metadata.get("entrypoints") or {}).get("tools", []) or []:
                 manifests.append(
                     {
                         "name": entry["name"],
@@ -1062,7 +1061,7 @@ class Execution:
         # Availability is re-checked at invocation time: a component disabled after
         # activation must stop executing immediately.
         self._require_available(component_id, operation="call_tool")
-        comp = self.session.registry.get(component_id)
+        comp = self.runtime.registry.get(component_id)
         if "tools:execute" not in (comp.get("permissions", {}).get("grants") or []):
             self._deny(
                 "TOOL_PERMISSION_UNDECLARED",
@@ -1085,7 +1084,7 @@ class Execution:
         try:
             output = handler(copy.deepcopy(arguments))
         except Exception as exc:  # noqa: BLE001 - surfaced, not swallowed
-            self.session.journal.write(
+            self.runtime.journal.write(
                 "tool.failed",
                 self.execution_id,
                 tool=name,
@@ -1106,8 +1105,8 @@ class Execution:
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         self.tool_invocations.append(invocation)
-        self.session.executed_tool_calls += 1
-        self.session.journal.write("tool.called", self.execution_id, **invocation)
+        self.runtime.executed_tool_calls += 1
+        self.runtime.journal.write("tool.called", self.execution_id, **invocation)
         return {
             "execution_id": self.execution_id,
             "tool": name,
@@ -1152,7 +1151,7 @@ class Execution:
             "imported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         self.counters["imports"] += 1
-        self.session.journal.write(
+        self.runtime.journal.write(
             "component.imported", self.execution_id, component=component_id, token=token
         )
         return {"token": token, "component_id": component_id, "bytes": loaded.bytes_loaded, "reused": False}
@@ -1165,7 +1164,7 @@ class Execution:
                 self.imports.pop(cid)
                 self.loader.unload(cid)
                 self.counters["unloads"] += 1
-                self.session.journal.write(
+                self.runtime.journal.write(
                     "component.unloaded", self.execution_id, component=cid, token=token
                 )
                 return {"unloaded": cid, "token": token}
@@ -1200,7 +1199,7 @@ class Execution:
             "permissions": self.permissions.to_dict(),
             "counters": dict(self.counters),
             "timings": dict(self.timings),
-            "journal_records": len(self.session.journal.read(execution_id=self.execution_id)),
+            "journal_records": len(self.runtime.journal.read(execution_id=self.execution_id)),
             "denials": self.denials,
         }
 
@@ -1210,7 +1209,7 @@ class Execution:
             "components_active": len(self.active),
             "components_loaded": self.counters["components_loaded"],
             "components_ignored": max(
-                0, len(self.session.registry) - len(self.active)
+                0, len(self.runtime.registry) - len(self.active)
             ),
             "dependencies_resolved": self.counters["dependencies_resolved"],
             "duplicates_prevented": self.counters["duplicates_prevented"],
@@ -1243,9 +1242,9 @@ class Execution:
             self.loader.clear()
             unregister_loader(self.loader)
             # Receipts must not outlive the execution that produced them.
-            revoked = self.session.receipts.revoke_execution(self.execution_id)
+            revoked = self.runtime.receipts.revoke_execution(self.execution_id)
             summary["receipts_revoked"] = revoked
-            self.session.journal.write("execution.closed", self.execution_id, **summary)
+            self.runtime.journal.write("execution.closed", self.execution_id, **summary)
             return {**summary, "closed": True}
 
 
@@ -1274,7 +1273,7 @@ def register_tool_handler(name: str, handler: Callable[[dict[str, Any]], dict[st
 
 
 def start_execution(
-    session: PersonalSetupSession,
+    runtime: PersonalSetupRuntime,
     task_text: str,
     *,
     explicit: dict[str, Any] | None = None,
@@ -1290,7 +1289,7 @@ def start_execution(
     # be used to grant the caller authority the host did not already delegate.
     perms = PermissionSet.from_iterable(permissions) if permissions is not None else None
     return Execution(
-        session,
+        runtime,
         spec,
         permissions=perms,
         permissions_profile=permissions_profile,

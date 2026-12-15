@@ -26,7 +26,7 @@ class TestMetadataStandard(unittest.TestCase):
             if p.relative_to(REPO_ROOT).parts[0]
             in {"AGENTS", "SKILLS", "TOOLS", "WORKFLOWS", "RULES"}
         )
-        self.assertGreaterEqual(len(files), 14)
+        self.assertEqual(len(files), 5)
         for path in files:
             with self.subTest(path=path.name):
                 meta = load_component_file(path)
@@ -111,7 +111,7 @@ class TestMetadataStandard(unittest.TestCase):
           grants: [component:read]
           requires: []
         entrypoints:
-          mcp:
+          tools:
             - name: sniff
               description: probe
               input_schema:
@@ -125,8 +125,8 @@ class TestMetadataStandard(unittest.TestCase):
         self.assertEqual(data["capabilities"], ["a", "b", "c"])
         self.assertEqual(data["dependencies"][0]["reason"], "needs one")
         self.assertEqual(data["dependencies"][1]["kind"], "optional")
-        self.assertEqual(data["entrypoints"]["mcp"][0]["name"], "sniff")
-        self.assertEqual(data["entrypoints"]["mcp"][0]["input_schema"]["properties"]["value"]["type"], "string")
+        self.assertEqual(data["entrypoints"]["tools"][0]["name"], "sniff")
+        self.assertEqual(data["entrypoints"]["tools"][0]["input_schema"]["properties"]["value"]["type"], "string")
 
     def test_defaults_are_applied(self):
         data, _ = validate_metadata(
@@ -150,7 +150,7 @@ class TestMetadataStandard(unittest.TestCase):
         text = (REPO_ROOT / "AGENTS/marketing/copywriter.md").read_text(encoding="utf-8")
         body = strip_metadata_block(text)
         self.assertNotIn("personal-setup:metadata", body)
-        self.assertIn("## Instructions", body)
+        self.assertIn("## Identidade e responsabilidade", body)
 
 
 class TestRegistryIntegrity(unittest.TestCase):
@@ -159,10 +159,13 @@ class TestRegistryIntegrity(unittest.TestCase):
 
     def test_repository_index_is_clean(self):
         self.assertTrue(self.registry.integrity["ok"], self.registry.integrity["errors"])
-        self.assertGreaterEqual(len(self.registry), 14)
+        self.assertEqual(len(self.registry), 5)
         by_type = self.registry.stats["by_type"]
-        for component_type in ("agent", "skill", "tool", "workflow", "rule"):
-            self.assertGreaterEqual(by_type[component_type], 1, component_type)
+        # The official catalog is the five real agents; the other types stay
+        # empty on purpose (see ADR-014) and are only exercised via fixtures.
+        self.assertEqual(by_type.get("agent", 0), 5)
+        for component_type in ("skill", "tool", "workflow", "rule"):
+            self.assertEqual(by_type.get(component_type, 0), 0, component_type)
 
     def test_committed_index_matches_filesystem(self):
         health = self.registry.validate()
@@ -251,21 +254,18 @@ class TestRegistryIntegrity(unittest.TestCase):
     def test_search_by_category_capability_type_and_tag(self):
         marketing = self.registry.by_category("marketing")
         self.assertTrue(all(c["category"] == "marketing" for c in marketing))
-        self.assertTrue(marketing)
+        self.assertEqual({c["id"] for c in marketing}, {"agent.marketing.copywriter"})
 
         copylike = self.registry.by_capability("copywriting")
-        self.assertEqual(
-            {c["id"] for c in copylike},
-            {"agent.marketing.copywriter", "skill.marketing.direct-response-copywriting"},
-        )
+        self.assertEqual({c["id"] for c in copylike}, {"agent.marketing.copywriter"})
 
-        tools = self.registry.by_type("tool")
-        self.assertTrue(tools and all(c["type"] == "tool" for c in tools))
+        agents = self.registry.by_type("agent")
+        self.assertEqual(len(agents), 5)
 
         from personal_setup.registry import FilterSpec
 
-        tagged = self.registry.search(FilterSpec(tags=["debugging"]))
-        self.assertIn("skill.engineering.ponytail-debugging", {c["id"] for c in tagged})
+        tagged = self.registry.search(FilterSpec(tags=["security"]))
+        self.assertEqual({c["id"] for c in tagged}, {"agent.security.hacker"})
 
     def test_index_contains_metadata_only(self):
         index = json.loads((REPO_ROOT / "REGISTRY" / "index.json").read_text(encoding="utf-8"))
@@ -276,8 +276,8 @@ class TestRegistryIntegrity(unittest.TestCase):
             self.assertIn("file_sha256", comp)
         raw = json.dumps(index)
         # instruction bodies must not leak into the catalogue
-        self.assertNotIn("Minimum-change discipline:", raw)
-        self.assertNotIn("## Instructions", raw)
+        self.assertNotIn("## Identidade e responsabilidade", raw)
+        self.assertNotIn("## Instruções operacionais", raw)
 
 
 if __name__ == "__main__":
