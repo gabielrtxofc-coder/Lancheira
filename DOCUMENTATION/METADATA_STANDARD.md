@@ -62,7 +62,7 @@ Rules:
 | `compatibility` | — | object | `spec`, `agent_class[]`, `runtime_features[]` |
 | `permissions` | ✅ | object | `grants[]`, `requires[]` — see §4 |
 | `activation` | — | object | `mode`: `agent`/`dependency`/`advisory`; `load_policy`: `on-demand`/`eager` |
-| `entrypoints` | — | object | `mcp[]` (name, description, input_schema, output_schema), `cli[]` |
+| `entrypoints` | — | object | `tools[]` (name, description, input_schema, output_schema), `cli[]` |
 | `owner` | — | string | maintainer |
 | `created` / `updated` | — | date `YYYY-MM-DD` | bookkeeping |
 
@@ -73,7 +73,7 @@ Rules:
 
 ```
 <type>.<category>.<slug>            agent.marketing.copywriter
-<type>.<category>.<slug>.<slug>     skill.engineering.ponytail-debugging
+<type>.<category>.<slug>.<slug>     skill.engineering.code-review (ilustrativo)
 ```
 
 - lowercase, digits, `-` inside segments, `.` between segments;
@@ -90,11 +90,11 @@ dependencies:
   - id: skill.marketing.direct-response-copywriting
     kind: required
     reason: "Copy must follow this structure."
-  - id: skill.marketing.market-research
+  - id: skill.marketing.audience-research  # ilustrativo
     kind: conditional
-    when: "tasks:capability=market-research"
+    when: "tasks:capability=market-research"  # condicional ilustrativo
     reason: "Only when the brief asks for research."
-  - id: tool.marketing.market-research-tool
+  - id: tool.marketing.audience-insights  # ilustrativo
     kind: optional
     reason: "Useful, but not needed to write."
 ```
@@ -114,7 +114,7 @@ tasks:category=engineering
 execution:active=agent.marketing.copywriter
 flag:<name>
 no-capability:web-search
-no-tool:tool.marketing.market-research-tool
+no-tool:tool.marketing.audience-insights
 ```
 
 ---
@@ -192,7 +192,7 @@ plus semantic validation:
 Warnings (non-blocking):
 
 - tool without `tools:execute` grant;
-- tool without MCP entrypoint (advisory-only);
+- tool without a `tools` entrypoint (advisory-only);
 - optional dependency without `reason`;
 - dangling relationship id;
 - component outside its conventional directory.
@@ -215,7 +215,7 @@ JSON object per line:
 | `dependencies.planned` | dry-run resolution |
 | `components.activated` / `deactivated` | activation bookkeeping |
 | `component.read` / `imported` / `unloaded` | instruction access |
-| `receipt.issued` | activation receipt (MCP enforces these) |
+| `receipt.issued` | activation receipt (the runtime enforces these) |
 | `tool.called` / `tool.failed` | tool invocations |
 | `operation.denied` | refused operation (also in journal) |
 | `security.denied` | refused operation, security log |

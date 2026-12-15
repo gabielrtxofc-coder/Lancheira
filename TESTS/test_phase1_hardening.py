@@ -331,7 +331,7 @@ class TestRegistryPathContainment(unittest.TestCase):
 
     def test_parent_relative_path_is_refused(self):
         secret = self.root.parent / "secret.md"
-        secret.write_text("```personal-setup:metadata\nid: rule.global.context-economy\n```\n\n## x\nLEAK")
+        secret.write_text("```personal-setup:metadata\nid: rule.test.tampered-target\n```\n\n## x\nLEAK")
         self._rewrite_path(COPYWRITER, "../secret.md")
         with self.assertRaises(RegistryError) as ctx:
             self._loader().load(COPYWRITER)
@@ -346,7 +346,7 @@ class TestRegistryPathContainment(unittest.TestCase):
 
     def test_symlink_that_escapes_is_refused(self):
         outside = self.root.parent / "outside.md"
-        outside.write_text("```personal-setup:metadata\nid: rule.global.context-economy\n```\n\n## x\nLEAK")
+        outside.write_text("```personal-setup:metadata\nid: rule.test.tampered-target\n```\n\n## x\nLEAK")
         link = self.root / "AGENTS" / "marketing" / "linked.md"
         if link.exists():
             link.unlink()
@@ -359,7 +359,7 @@ class TestRegistryPathContainment(unittest.TestCase):
     def test_traversal_is_refused_before_any_read(self):
         """No component bytes are read when the path is refused."""
         secret = self.root.parent / "secret2.md"
-        secret.write_text("```personal-setup:metadata\nid: rule.global.context-economy\n```\n")
+        secret.write_text("```personal-setup:metadata\nid: rule.test.tampered-target\n```\n")
         self._rewrite_path(COPYWRITER, "../secret2.md")
         loader = self._loader()
         try:

@@ -1,6 +1,11 @@
 # ADR-006 — Isolamento lógico com fronteira de execução declarada
 
-**Status:** aceita · **Data:** 2025-12-05 · **Fase:** 1
+**Status:** aceita, refinada pelo [ADR-014](ADR-014-scope-simplification.md) · **Data:** 2025-12-05 · **Fase:** 1
+
+> **Nota histórica (2026-12-14):** a "camada 2 — sandbox do hospedeiro" deixou
+> de ser uma exigência ou recomendação do produto (ADR-014). A Lancheira não
+> impõe obrigações operacionais ao hospedeiro; a camada 1 (fronteira controlada
+> pelo `Execution`) permanece integralmente.
 
 ## Contexto
 

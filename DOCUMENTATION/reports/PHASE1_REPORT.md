@@ -7,6 +7,44 @@
 
 ---
 
+## Nota de atualização (2026-12-14) — simplificação de escopo
+
+Após a entrega da Fase 1, o escopo do produto foi reafirmado e simplificado
+([ADR-014](../adr/ADR-014-scope-simplification.md)). Este relatório é
+**preservado como registro histórico** da entrega; o que mudou depois dele:
+
+**Removido do produto** (decisão de escopo, não defeito): fachada MCP e servidor
+stdio (ADR-007 substituído), ciclo de vida de sessões conversacionais (parte do
+ADR-013), exigência de sandbox de SO para o hospedeiro (refinamento do
+ADR-006), ambições de coleta externa de journals, e os 14 componentes de
+demonstração.
+
+**Mantido:** registry + validação, padrão de metadados, descoberta, seleção com
+recibos, resolução de dependências, carregamento seletivo, controle de
+disponibilidade, permissões de componente, integridade do índice, contenção de
+caminhos no repositório, atomicidade, anti-misativação e journal local. As
+proteções H1, H4, H5, H6, H7 e a revogação por **execução** permanecem
+(`execution.close()`); recibos e selo do journal (ADR-009/011/013) seguem
+válidos por execução.
+
+**Métricas corrigidas** (valores efetivamente executados):
+
+| Item | Valor nas fontes antigas | Valor correto |
+|---|---|---|
+| Suíte completa | 324 (em uma passagem do README) / 335 (nesta entrega) | **335** nesta entrega; **233** após a simplificação (suíte reescrita sobre fixtures) |
+| Ferramentas da fachada | 13 (ADR-007) × 15 (seção 8.2) | sem efeito atual — fachada removida (a divergência resolveu por remoção) |
+| Teto de permissão da CLI | `default`/`analyst` (contraditório no PERMISSION_STANDARD) | **`builder`** (padrão corrigido) |
+| Cenários de demonstração | 6 (A–F) | 0 (removidos; mecanismos validados por fixtures independentes) |
+| Catálogo | 14 componentes | **5 agentes reais** (beta) |
+| Portões de aceitação | 17 | **16** (`bin/verify_phase1`, escopo atual) |
+
+**Estado atual:** 233 testes verdes, 16 portões verdes, registry com 5
+componentes e validação sem erros nem drift. As menções abaixo a MCP, sessões,
+sandbox do host e cenários A–F são históricas: tais itens saíram de escopo e
+**não** constam como pendências.
+
+---
+
 ## 0. Sumário executivo
 
 A Fase 1 está concluída e verificada. Todos os treze componentes exigidos estão

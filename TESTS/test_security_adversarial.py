@@ -276,7 +276,7 @@ class TestSelectionRequiresDiscovery(FixtureCase):
     """Selection must rest on a discovery this execution actually performed."""
 
     def test_direct_known_id_cannot_be_selected_without_discovery(self):
-        """Pre-fix: ps_select built Candidate(id=...) from any registered id."""
+        """The selection API must not build candidates from arbitrary registered ids."""
         with self.assertRaises(ReceiptError) as ctx:
             self.execution.select(None, ids=[FIXTURE_WRITER])
         self.assertEqual(ctx.exception.details["detail_code"], "RECEIPT_REQUIRED")
