@@ -1,6 +1,11 @@
 # ADR-007 — Fachada MCP como contrato primário, independente de fornecedor
 
-**Status:** aceita · **Data:** 2025-12-05 · **Fase:** 1
+**Status:** substituída pelo [ADR-014](ADR-014-scope-simplification.md) · **Data:** 2025-12-05 · **Fase:** 1
+
+> **Nota histórica (2026-12-14):** a fachada MCP e as ferramentas `ps_*` foram
+> removidas do produto pelo ADR-014. Este documento é preservado como registro
+> da decisão original; o contrato vigente descreve as portas de entrada
+> biblioteca e CLI.
 
 ## Contexto
 

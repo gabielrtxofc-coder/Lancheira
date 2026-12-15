@@ -1,13 +1,18 @@
-"""Process-wide session.
+"""Process-wide runtime context for the capability library.
 
-A :class:`PersonalSetupSession` is what an integrating agent constructs once.
-It owns:
+A :class:`PersonalSetupRuntime` is what an integrating agent (the *host*)
+constructs once per process.  It owns:
 
 - the registry (metadata catalogue) and its integrity state;
 - the permission set the agent holds;
-- the journals (persistent JSONL audit trail);
-- active executions and their state (dynamic imports, active scopes);
-- the per-call replay guard used to enforce activation receipts.
+- the local journals (JSONL audit trail, kept inside the environment);
+- the executions this process opened and their state.
+
+The unit of work is a **task execution**, not a conversation.  Executions are
+opened with :meth:`start_execution` and ended with ``execution.close()``, which
+revokes everything the execution held.  The runtime itself is plain process
+state: it has no conversational lifecycle, no timeouts and no session
+management — see ADR-014.
 
 Nothing in this module loads component instructions.  Loading happens only
 inside an execution, through the loader.
@@ -25,7 +30,6 @@ from .errors import (
     AuthorityError,
     PersonalSetupError,
     RegistryError,
-    SessionClosedError,
 )
 from .journal import Journal
 from .permissions import DEFAULT_EXECUTION_PERMISSIONS, PermissionSet
@@ -35,7 +39,6 @@ from .util import (
     RUNTIME_VERSION,
     SPEC_VERSION,
     registry_root_from_any,
-    utc_now_iso,
 )
 
 DEFAULT_JOURNAL_ROOT = ".runtime"
@@ -52,7 +55,7 @@ class CallerIdentity:
         return {"name": self.name, "version": self.version, "host": self.host, **self.extra}
 
 
-class PersonalSetupSession:
+class PersonalSetupRuntime:
     def __init__(
         self,
         root: str | Path | None = None,
@@ -66,9 +69,9 @@ class PersonalSetupSession:
         verbose: bool = False,
     ):
         self.root = registry_root_from_any(root)
-        self.session_id = "sess_" + __import__("secrets").token_urlsafe(12)
+        self.runtime_id = "rt_" + __import__("secrets").token_urlsafe(12)
         # The host is the authority.  ``policy`` is the only source of permission
-        # grants; ``permissions`` on the session is the *narrowed* effective set.
+        # grants; ``permissions`` on the runtime is the *narrowed* effective set.
         if policy is not None and permissions is not None:
             raise AuthorityError(
                 "Pass either a host 'policy' or explicit 'permissions', not both.",
@@ -93,23 +96,23 @@ class PersonalSetupSession:
             outside = requested.without_covered_by(policy.authority)
             if outside:
                 raise AuthorityError(
-                    f"Session permissions exceed the host policy authority: {outside}.",
+                    f"Runtime permissions exceed the host policy authority: {outside}.",
                     details={
                         "detail_code": "GRANT_EXCEEDS_AUTHORITY",
                         "outside_authority": outside,
                         "policy": policy.fingerprint,
                     },
                 )
-            # The session is the host's delegation boundary for this process.
+            # The runtime is the host's delegation boundary for this process.
             self.permissions = requested
         else:
-            # No explicit session permissions: the session spans the whole authority
+            # No explicit permissions: the runtime spans the whole authority
             # the host delegated.  Individual executions still start from their
             # profile's (narrower) ceiling.
             self.permissions = PermissionSet.from_iterable(policy.authority.granted)
         self.receipts = ReceiptLedger()
-        # Host grants issued for this session; each one adds to every execution's
-        # ceiling.  Only session.grant() can add here, and it enforces the policy's
+        # Host grants issued for this runtime; each one adds to every execution's
+        # ceiling.  Only runtime.grant() can add here, and it enforces the policy's
         # grantable set.
         self.granted_permissions: set[str] = set()
         self.caller = caller or CallerIdentity()
@@ -124,13 +127,6 @@ class PersonalSetupSession:
         self.security_log = Journal(journal_dir / "security.log.jsonl")
         self.activation_receipts: dict[str, float] = {}
         self.executed_tool_calls = 0
-        #: Lifecycle: a session is closed once, by the host, and afterwards every
-        #: operation is refused.  This is what turns "the process ended" into an
-        #: enforced revocation instead of a hope.
-        self.closed = False
-        self.closed_at: str | None = None
-        self.close_reason = ""
-        self._close_lock = threading.RLock()
 
     # -- registry ---------------------------------------------------------
 
@@ -192,71 +188,7 @@ class PersonalSetupSession:
             "offline": self.offline,
         }
 
-    # -- lifecycle --------------------------------------------------------
-
-    def _require_open(self, *, operation: str) -> None:
-        if self.closed:
-            raise SessionClosedError(self.session_id, operation=operation)
-
-    @property
-    def is_open(self) -> bool:
-        return not self.closed
-
-    def close(self, reason: str = "host-close") -> dict[str, Any]:
-        """Revoke the session: executions, receipts and further operations.
-
-        Order is deliberate and each step is journalled:
-
-        1. mark closed (from here on, new operations fail closed);
-        2. close every execution still open -- which unloads components and
-           revokes their receipts;
-        3. revoke any receipt that outlived its execution;
-        4. seal both journals, writing integrity digests of what they contain.
-
-        Closing is idempotent.  A host calls this when the agent's turn ends;
-        nothing an agent can send reopens the session.
-        """
-        with self._close_lock:
-            if self.closed:
-                return {
-                    "session_id": self.session_id,
-                    "closed": True,
-                    "already_closed": True,
-                    "closed_at": self.closed_at,
-                }
-            self.closed = True
-            self.close_reason = reason
-            self.closed_at = utc_now_iso()
-            closed_executions: list[str] = []
-            receipts_revoked = 0
-            for execution_id in list(self.executions):
-                execution = self.executions[execution_id]
-                try:
-                    summary = execution.close(reason=f"session-closed: {reason}")
-                    closed_executions.append(execution_id)
-                    receipts_revoked += int(summary.get("receipts_revoked") or 0)
-                except Exception as exc:  # noqa: BLE001 - close must not abort
-                    self.security_log.write(
-                        "session.execution_close_failed",
-                        execution_id,
-                        error_type=type(exc).__name__,
-                        error=str(exc),
-                    )
-            for execution_id in list(self.executions):
-                receipts_revoked += self.receipts.revoke_execution(execution_id)
-            self.executions.clear()
-            summary = {
-                "session_id": self.session_id,
-                "closed": True,
-                "closed_at": self.closed_at,
-                "reason": reason,
-                "executions_closed": sorted(closed_executions),
-                "receipts_revoked": receipts_revoked,
-                "tool_calls_executed": self.executed_tool_calls,
-            }
-            self.journal.write("session.closed", **summary)
-            summary["journal_seal"] = self.seal_journals()
-            return summary
+    # -- journal integrity -------------------------------------------------
 
     def seal_journals(self) -> dict[str, Any]:
         """Write an integrity digest of both journals (see Journal.seal)."""
@@ -265,19 +197,12 @@ class PersonalSetupSession:
             "security_log": self.security_log.seal(),
         }
 
-    def __enter__(self) -> "PersonalSetupSession":
-        return self
-
-    def __exit__(self, *exc: Any) -> None:
-        self.close(reason="context-exit")
-
     # -- executions -------------------------------------------------------
 
     def start_execution(self, task_text: str, **kwargs: Any) -> Any:
         """Open a scoped execution for a task.  See execution.start_execution."""
         from .execution import start_execution
 
-        self._require_open(operation="start_execution")
         return start_execution(self, task_text, **kwargs)
 
     def new_execution_id(self) -> str:
@@ -288,13 +213,12 @@ class PersonalSetupSession:
             self.executions[execution.execution_id] = execution
 
     def get_execution(self, execution_id: str) -> Any:
-        self._require_open(operation="get_execution")
         try:
             return self.executions[execution_id]
         except KeyError:
             raise PersonalSetupError(
                 "UNKNOWN_EXECUTION",
-                f"Execution {execution_id!r} does not exist in this session.",
+                f"Execution {execution_id!r} does not exist in this runtime.",
                 {"execution_id": execution_id},
             ) from None
 
@@ -315,11 +239,10 @@ class PersonalSetupSession:
     def grant(self, permissions: list[str], *, purpose: str, execution_id: str = "") -> PermissionSet:
         """Explicit, host-authorised grant.
 
-        This is the *only* way extra authority enters a session.  It must be
+        This is the *only* way extra authority enters a runtime.  It must be
         called by host code with a stated purpose; the request is checked against
         the policy's ``grantable`` set and journalled either way.
         """
-        self._require_open(operation="grant")
         try:
             granted = self.policy.grant(
                 permissions, purpose=purpose, execution_id=execution_id
@@ -344,7 +267,7 @@ class PersonalSetupSession:
         return granted
 
     def issue_discovery_receipt(self, **kwargs: Any) -> Any:
-        return self.receipts.issue(session_id=self.session_id, **kwargs)
+        return self.receipts.issue(runtime_id=self.runtime_id, **kwargs)
 
     def stats(self) -> dict[str, Any]:
         reg = self.registry
@@ -366,7 +289,7 @@ class PersonalSetupSession:
             "repository": str(self.root),
             "entrypoints": {
                 "cli": "bin/pspec",
-                "python": "from personal_setup import open_session",
+                "python": "from personal_setup import open_runtime",
                 "json_schema": "REGISTRY/schema/component.v1.schema.json",
                 "contract": "DOCUMENTATION/AGENT_CONTRACT.md",
             },
@@ -386,39 +309,29 @@ class PersonalSetupSession:
                 "secret", "shell", "task", "execution",
             ],
             "default_permissions": sorted(DEFAULT_EXECUTION_PERMISSIONS),
-            "session_id": self.session_id,
+            "runtime_id": self.runtime_id,
             "authority": self.policy.to_dict(),
             "effective_permissions": sorted(self.permissions.granted),
         }
 
 
-#: The session returned by the most recent :func:`open_session` call.
+#: The runtime returned by the most recent :func:`open_runtime` call.
 #:
-#: This is a convenience for single-session hosts (the CLI, the demo runner),
-#: not a secret and not an authority: it is plain module state, so a library
-#: caller that keeps its own reference is unaffected by another caller opening
-#: a session.  A closed session stays in this slot on purpose -- better an
-#: explicit ``SESSION_CLOSED`` than silently opening a new one behind the
-#: caller's back.
-_ACTIVE_SESSION: PersonalSetupSession | None = None
+#: This is a convenience for single-runtime hosts (the CLI), not a secret and
+#: not an authority: it is plain module state, so a library caller that keeps
+#: its own reference is unaffected by another caller opening a runtime.
+_ACTIVE_RUNTIME: PersonalSetupRuntime | None = None
 
 
-def open_session(root: str | Path | None = None, **kwargs: Any) -> PersonalSetupSession:
-    global _ACTIVE_SESSION
-    session = PersonalSetupSession(root, **kwargs)
-    _ACTIVE_SESSION = session
-    return session
+def open_runtime(root: str | Path | None = None, **kwargs: Any) -> PersonalSetupRuntime:
+    global _ACTIVE_RUNTIME
+    runtime = PersonalSetupRuntime(root, **kwargs)
+    _ACTIVE_RUNTIME = runtime
+    return runtime
 
 
-def current_session() -> PersonalSetupSession:
-    global _ACTIVE_SESSION
-    if _ACTIVE_SESSION is None:
-        _ACTIVE_SESSION = PersonalSetupSession()
-    return _ACTIVE_SESSION
-
-
-def close_session() -> dict[str, Any] | None:
-    """Close the module-level session, if one was opened here."""
-    if _ACTIVE_SESSION is None:
-        return None
-    return _ACTIVE_SESSION.close(reason="close_session()")
+def current_runtime() -> PersonalSetupRuntime:
+    global _ACTIVE_RUNTIME
+    if _ACTIVE_RUNTIME is None:
+        _ACTIVE_RUNTIME = PersonalSetupRuntime()
+    return _ACTIVE_RUNTIME

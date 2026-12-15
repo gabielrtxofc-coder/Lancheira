@@ -463,7 +463,7 @@ def compact_view(comp: dict[str, Any]) -> dict[str, Any]:
         "status": comp.get("status", "stable"),
         "permissions": comp.get("permissions", {"grants": [], "requires": []}),
         "activation": comp.get("activation", {"mode": "agent"}),
-        "has_entrypoints": bool((comp.get("entrypoints") or {}).get("mcp")),
+        "has_entrypoints": bool((comp.get("entrypoints") or {}).get("tools")),
         "dependency_count": len(comp.get("dependencies", [])),
         "dependencies": [
             {"id": d["id"], "kind": d["kind"]} for d in comp.get("dependencies", [])

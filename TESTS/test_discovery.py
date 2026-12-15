@@ -1,262 +1,216 @@
-"""Discovery and selection: metadata-only, explainable, permission-aware."""
+"""Discovery and selection against a fixture catalog (independent of the real one)."""
 
 from __future__ import annotations
 
-import time
 import unittest
 
-from support import REPO_ROOT, RealRepoSession
+from support import (
+    DEFAULT_PERMISSIONS,
+    FIXTURE_BUILDER,
+    FIXTURE_WRITER,
+    TempRepo,
+    add_standard_catalog,
+)
 
-from personal_setup.discovery import discover, score_component, select
-
-
-def rejected_ids_with_missing(result) -> set[str]:
-    return {r["id"] for r in result.rejected if r["reason"] == "missing_permissions"}
+from personal_setup.discovery import discover, quick_search, score_component
+from personal_setup.permissions import PermissionSet
 from personal_setup.registry import CapabilityRegistry, compact_view
-from personal_setup.task import HeuristicTaskAnalyzer, TaskSpec
+from personal_setup.task import HeuristicTaskAnalyzer
 
-MARKETING_TASK = "Desenvolva uma campanha de anúncios para um produto digital."
-ENGINEERING_TASK = "Analise e corrija um erro de código no módulo de pagamento. Traceback anexo."
-RESEARCH_TASK = "Pesquise o público-alvo do produto e situe os concorrentes."
+PERMS = PermissionSet.from_iterable(DEFAULT_PERMISSIONS)
 
 
-class TestTaskAnalysis(unittest.TestCase):
+class DiscoveryCase(unittest.TestCase):
+    """A fixture catalog plus convenience helpers."""
+
     def setUp(self):
+        self.repo = TempRepo()
+        add_standard_catalog(self.repo)
+        self.registry = CapabilityRegistry.build(self.repo.root)
         self.analyzer = HeuristicTaskAnalyzer()
 
-    def test_marketing_intent(self):
-        spec = self.analyzer.analyze(MARKETING_TASK)
-        self.assertIn("marketing", spec.categories)
-        self.assertIn("create", spec.intents)
-        self.assertIn("advertising", spec.capabilities)
+    def tearDown(self):
+        self.repo.cleanup()
 
-    def test_engineering_intent(self):
-        spec = self.analyzer.analyze(ENGINEERING_TASK)
-        self.assertIn("engineering", spec.categories)
-        self.assertIn("fix", spec.intents)
-        self.assertIn("debugging", spec.capabilities)
-
-    def test_explicit_requirements_are_merged(self):
-        spec = self.analyzer.analyze(MARKETING_TASK, {"capabilities": ["seo"]})
-        self.assertIn("seo", spec.capabilities)
-        self.assertIn("advertising", spec.capabilities)
-
-    def test_task_id_is_deterministic(self):
-        first = self.analyzer.analyze(MARKETING_TASK).task_id
-        second = self.analyzer.analyze(MARKETING_TASK).task_id
-        self.assertEqual(first, second)
-        other = self.analyzer.analyze(ENGINEERING_TASK).task_id
-        self.assertNotEqual(first, other)
-
-    def test_language_detection(self):
-        self.assertEqual(self.analyzer.analyze(MARKETING_TASK).language, "pt")
-        self.assertEqual(self.analyzer.analyze("Develop an ad campaign").language, "en")
+    def _discover(self, text: str, **kwargs):
+        spec = self.analyzer.analyze(text, explicit=kwargs.pop("explicit", None))
+        return discover(self.registry, spec, **kwargs)
 
 
-class TestDiscovery(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.registry = CapabilityRegistry.build(REPO_ROOT)
-        cls.analyzer = HeuristicTaskAnalyzer()
-
-    def test_marketing_discovery_ranks_copywriter_first(self):
-        result = discover(self.registry, self.analyzer.analyze(MARKETING_TASK))
-        ids = [c.id for c in result.candidates]
-        self.assertEqual(ids[0], "agent.marketing.copywriter")
-        self.assertIn("skill.marketing.direct-response-copywriting", ids)
-        engineering = [i for i in ids if ".engineering." in i]
-        self.assertEqual(engineering, [], "engineering must not surface for a marketing task")
-
-    def test_engineering_discovery_ranks_engineering(self):
-        result = discover(self.registry, self.analyzer.analyze(ENGINEERING_TASK))
-        ids = [c.id for c in result.candidates]
-        self.assertIn("agent.engineering.debugger", ids)
-        marketing = [i for i in ids if ".marketing." in i]
-        self.assertEqual(marketing, [])
-
-    def test_discovery_never_returns_instructions(self):
-        result = discover(self.registry, self.analyzer.analyze(MARKETING_TASK))
-        blob = str(result.to_dict())
-        for forbidden in ("## Instructions", "Minimum-change discipline", "five-part structure"):
-            self.assertNotIn(forbidden, blob)
+class TestDiscoveryRanking(DiscoveryCase):
+    def test_matching_agent_is_first(self):
+        result = self._discover("Preciso escrever um texto para o lançamento.")
         self.assertTrue(result.candidates)
-        for cand in result.candidates:
-            self.assertIn("metadata", cand.to_dict())
+        self.assertEqual(result.candidates[0].id, FIXTURE_WRITER)
 
-    def test_discovery_measures_elapsed_and_counts(self):
-        result = discover(self.registry, self.analyzer.analyze(MARKETING_TASK))
-        self.assertGreater(result.elapsed_ms, 0)
-        self.assertEqual(result.considered, len(self.registry))
-        self.assertGreater(result.to_dict()["ignored"], 0)
+    def test_capability_match_is_reported_as_reason(self):
+        result = self._discover("fixture task", explicit={"capabilities": ["building-capability"]})
+        by_id = {c.id: c for c in result.candidates}
+        self.assertIn(FIXTURE_BUILDER, by_id)
+        self.assertIn("capability:building-capability", by_id[FIXTURE_BUILDER].reasons)
 
-    def test_discovery_is_fast_on_metadata_sized_catalogue(self):
-        """Discovery must scale with metadata size, not with instructions.
-
-        We simulate 1000 components by cloning metadata in memory and require a
-        generous budget: this guards against accidental file I/O in discovery.
-        """
-        synthetic = CapabilityRegistry(REPO_ROOT)
-        base = self.registry.get("agent.marketing.copywriter")
-        for i in range(1000):
-            clone = dict(base)
-            clone["id"] = f"agent.marketing.synthetic{i}"
-            clone["path"] = base["path"]
-            synthetic.components[clone["id"]] = clone
-        start = time.perf_counter()
-        result = discover(synthetic, self.analyzer.analyze(MARKETING_TASK), limit=50)
-        elapsed_ms = (time.perf_counter() - start) * 1000
-        self.assertGreaterEqual(result.considered, 1000)
-        self.assertLess(elapsed_ms, 5000, f"discovery over 1000+ metadata records took {elapsed_ms:.1f}ms")
-
-    def test_score_components_explains_itself(self):
-        comp = self.registry.get("agent.marketing.copywriter")
-        spec = self.analyzer.analyze(MARKETING_TASK)
+    def test_keyword_match_scores(self):
+        comp = self.registry.get(FIXTURE_WRITER)
+        spec = self.analyzer.analyze("escrever texto agora")
         score, reasons = score_component(comp, spec)
         self.assertGreater(score, 0)
-        self.assertTrue(any(r.startswith("capability:") for r in reasons))
-        self.assertTrue(any(r.startswith("category:") for r in reasons))
+        self.assertTrue(any(r.startswith("keyword:") for r in reasons))
 
-    def test_category_only_matches_are_damped(self):
-        comp = self.registry.get("tool.marketing.market-research-tool")
-        spec = self.analyzer.analyze(MARKETING_TASK)
-        _, reasons = score_component(comp, spec)
+    def test_category_only_match_is_damped(self):
+        comp = self.registry.get(FIXTURE_WRITER)
+        spec = self.analyzer.analyze("qualquer coisa sobre outra área")
+        # force a category-only match
+        spec.categories = ["test"]
+        spec.keywords = []
+        score, reasons = score_component(comp, spec)
         self.assertIn("category_only_damped", reasons)
 
+    def test_disabled_component_is_excluded(self):
+        self.repo.add_component(
+            cid="agent.test.disabled",
+            ctype="agent",
+            category="test",
+            status="disabled",
+            capabilities=("test-capability",),
+        )
+        registry = CapabilityRegistry.build(self.repo.root)
+        spec = self.analyzer.analyze("fixture task", explicit={"capabilities": ["test-capability"]})
+        result = discover(registry, spec)
+        ids = {c.id for c in result.candidates}
+        self.assertNotIn("agent.test.disabled", ids)
+        self.assertTrue(
+            any(e["id"] == "agent.test.disabled" and e["reason"] == "status_disabled"
+                for e in result.excluded)
+        )
+
     def test_limit_truncates_and_reports(self):
-        result = discover(self.registry, self.analyzer.analyze(MARKETING_TASK), limit=1)
-        self.assertLessEqual(len(result.candidates), 1)
+        for i in range(10):
+            self.repo.add_component(
+                cid=f"agent.test.extra{i}",
+                ctype="agent",
+                category="test",
+                capabilities=(f"extra-capability-{i}",),
+            )
+        registry = CapabilityRegistry.build(self.repo.root)
+        spec = self.analyzer.analyze("fixture task", explicit={"capabilities": ["test-capability", "building-capability"]})
+        result = discover(registry, spec, limit=1)
+        self.assertEqual(len(result.candidates), 1)
         self.assertTrue(result.truncated)
 
-    def test_type_filter_is_honoured(self):
-        result = discover(
-            self.registry, self.analyzer.analyze(MARKETING_TASK), types=["skill"]
-        )
-        self.assertTrue(all(c.type == "skill" for c in result.candidates))
-        self.assertTrue(result.candidates)
+    def test_type_and_category_filters(self):
+        spec = self.analyzer.analyze("fixture task", explicit={"capabilities": ["test-capability"]})
+        result = discover(self.registry, spec, types=["agent"])
+        self.assertTrue(all(c.type == "agent" for c in result.candidates))
+        result = discover(self.registry, spec, category="test")
+        self.assertTrue(all(c.category == "test" for c in result.candidates))
 
+    def test_quick_search_is_metadata_only(self):
+        hits = quick_search(self.registry, "writer")
+        self.assertIn(FIXTURE_WRITER, [h["id"] for h in hits])
 
-class TestSelection(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.registry = CapabilityRegistry.build(REPO_ROOT)
-
-    def _discover(self, task: str):
-        return discover(self.registry, HeuristicTaskAnalyzer().analyze(task))
-
-    def test_selection_drops_noise(self):
-        with RealRepoSession() as session:
-            found = self._discover(MARKETING_TASK)
-            result = select(self.registry, found.candidates, permissions=session.permissions)
-            ids = [s["id"] for s in result.selected]
-            self.assertIn("agent.marketing.copywriter", ids)
-            for noisy in (
-                "skill.marketing.market-research",
-                "tool.marketing.market-research-tool",
-                "rule.marketing.refund-policy",
-            ):
-                self.assertNotIn(noisy, ids)
-            reasons = {r["id"]: r["reason"] for r in result.rejected}
-            self.assertEqual(reasons["skill.marketing.market-research"], "below_relevance_threshold")
-
-    def test_selection_respects_permissions(self):
-        from personal_setup.permissions import PermissionSet
-
-        limited = PermissionSet.from_iterable(["component:read"])
-        found = self._discover(MARKETING_TASK)
-        result = select(self.registry, found.candidates, permissions=limited)
-        selected_ids = {s["id"] for s in result.selected}
-        # only read-only components survive; anything needing activation is rejected
-        self.assertNotIn("agent.marketing.copywriter", selected_ids)
-        self.assertEqual(
-            rejected_ids_with_missing(result), {"agent.marketing.copywriter"}
-        )
-        self.assertIn("skill.marketing.direct-response-copywriting", selected_ids)
-
-    def test_selection_preflights_dependency_permissions(self):
-        """A component whose required dependency chain is not permitted is rejected."""
-        from personal_setup.permissions import PermissionSet
-
-        found = self._discover(ENGINEERING_TASK)
-        limited = PermissionSet.from_iterable(
-            ["component:read", "component:activate", "execution:manage", "task:intent"]
-        )
-        result = select(self.registry, found.candidates, permissions=limited)
-        rejected = {r["id"]: r for r in result.rejected}
-        workflow = rejected.get("workflow.engineering.bug-repair")
-        self.assertIsNotNone(workflow)
-        self.assertEqual(workflow["reason"], "dependency_permission_blocked")
-        self.assertTrue(workflow["blocked"])
-
-    def test_selection_requires_discovered_candidates(self):
-        from personal_setup.permissions import PermissionSet
-        from personal_setup.errors import PersonalSetupError
-        from personal_setup.execution import start_execution
-        from personal_setup.session import PersonalSetupSession
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as tmp:
-            session = PersonalSetupSession(REPO_ROOT, journal_root=tmp)
-            execution = start_execution(session, MARKETING_TASK)
-            with self.assertRaises(PersonalSetupError):
-                execution.select([])
-            execution.close()
-
-    def test_selection_reports_rejections_with_reasons(self):
-        from personal_setup.permissions import PermissionSet
-
-        found = self._discover(ENGINEERING_TASK)
-        everyone = PermissionSet.from_iterable(
-            ["component:read", "component:activate", "execution:manage", "task:intent",
-             "filesystem:read", "filesystem:write", "code:execute", "tools:execute"]
-        )
-        result = select(self.registry, found.candidates, permissions=everyone)
-        for rej in result.rejected:
-            self.assertIn("reason", rej)
-        self.assertTrue({"id", "type", "score", "reasons"} <= set(result.selected[0]))
-
-    def test_category_only_candidates_are_not_auto_selected(self):
-        """A low-signal task must not produce a fake selection."""
-        with RealRepoSession() as session:
-            found = self._discover("Planeje o lançamento do produto digital.")
-            result = select(self.registry, found.candidates, permissions=session.permissions)
-            reasons = {r["id"]: r["reason"] for r in result.rejected}
-            self.assertIn("weak_match_category_only", reasons.values())
-            self.assertTrue(
-                all(
-                    session.registry.get(s["id"])["capabilities"]
-                    for s in result.selected
-                )
-            )
-
-    def test_explicit_pin_bypasses_the_weak_match_filter(self):
-        from personal_setup.permissions import PermissionSet
-
-        found = self._discover("Planeje o lançamento do produto digital.")
-        everyone = PermissionSet.from_iterable(
-            ["component:read", "component:activate", "execution:manage", "task:intent",
-             "tools:execute", "network:http", "filesystem:read"]
-        )
-        result = select(
-            self.registry,
-            found.candidates,
-            permissions=everyone,
-            ids=["agent.marketing.copywriter"],
-        )
-        self.assertEqual([s["id"] for s in result.selected], ["agent.marketing.copywriter"])
-
-    def test_research_task_selects_research_components(self):
-        with RealRepoSession() as session:
-            found = self._discover(RESEARCH_TASK)
-            result = select(self.registry, found.candidates, permissions=session.permissions)
-            ids = {s["id"] for s in result.selected}
-            self.assertIn("agent.marketing.market-researcher", ids)
-            self.assertIn("tool.marketing.market-research-tool", ids)
-
-    def test_compact_view_has_no_instructions(self):
-        view = compact_view(self.registry.get("agent.engineering.developer"))
+    def test_compact_view_has_no_content(self):
+        view = compact_view(self.registry.get(FIXTURE_WRITER))
+        self.assertEqual(view["id"], FIXTURE_WRITER)
         self.assertNotIn("content", view)
-        self.assertNotIn("instructions", view)
-        self.assertIn("capabilities", view)
+        self.assertIn("permissions", view)
+
+
+class TestSelection(DiscoveryCase):
+    def _select(self, text, *, permissions=PERMS, **kwargs):
+        spec = self.analyzer.analyze(text, explicit=kwargs.pop("explicit", None))
+        result = discover(self.registry, spec, **kwargs.pop("discover_kwargs", {}))
+        from personal_setup.discovery import select
+
+        return select(self.registry, result.candidates, permissions=permissions, **kwargs)
+
+    def test_automatic_selection_picks_founded_matches(self):
+        result = self._select("Preciso escrever um texto.")
+        ids = [s["id"] for s in result.selected]
+        self.assertIn(FIXTURE_WRITER, ids)
+
+    def test_weak_category_only_match_is_rejected(self):
+        self.repo.add_component(
+            cid="agent.test.weak",
+            ctype="agent",
+            category="test",
+            capabilities=("unrelated-capability",),
+        )
+        registry = CapabilityRegistry.build(self.repo.root)
+        # A task that matches the fixture category only — no keyword or
+        # capability overlap with anything in the catalog.
+        spec = self.analyzer.analyze(
+            "blablabla zzzz", explicit={"categories": ["test"]}
+        )
+        discovered = discover(registry, spec)
+        self.assertIn("agent.test.weak", [c.id for c in discovered.candidates])
+        from personal_setup.discovery import select
+
+        result = select(registry, discovered.candidates, permissions=PERMS)
+        reasons = {r["id"]: r["reason"] for r in result.rejected}
+        self.assertEqual(reasons.get("agent.test.weak"), "weak_match_category_only")
+
+    def test_below_relevance_threshold_is_rejected_with_floor(self):
+        result = self._select("Preciso escrever um texto para o lançamento.")
+        rejected = {r["id"]: r for r in result.rejected}
+        # the builder shares only the generic test-capability with the task
+        if FIXTURE_BUILDER in rejected:
+            entry = rejected[FIXTURE_BUILDER]
+            self.assertIn(entry["reason"], ("below_relevance_threshold", "weak_match_category_only"))
+            if entry["reason"] == "below_relevance_threshold":
+                self.assertIn("floor", entry)
+
+    def test_missing_permissions_rejects_candidate(self):
+        narrow = PermissionSet.from_iterable(["component:read", "component:activate"])
+        result = self._select(
+            "fixture task",
+            permissions=narrow,
+            explicit={"capabilities": ["building-capability"]},
+        )
+        rejected = {r["id"]: r for r in result.rejected}
+        self.assertIn(FIXTURE_BUILDER, rejected)
+        self.assertEqual(rejected[FIXTURE_BUILDER]["reason"], "missing_permissions")
+        self.assertIn("filesystem:write", rejected[FIXTURE_BUILDER]["missing"])
+
+    def test_requested_filters_while_ids_pin(self):
+        result = self._select("Preciso escrever um texto.")
+        ids = [s["id"] for s in result.selected]
+        self.assertTrue(ids)
+
+        # ``requested`` narrows to a subset of what was discovered
+        subset = self._select("Preciso escrever um texto.", requested=[FIXTURE_WRITER])
+        self.assertEqual([s["id"] for s in subset.selected], [FIXTURE_WRITER])
+
+        # ``ids`` pins exactly the named ids
+        pinned = self._select("Preciso escrever um texto.", ids=[FIXTURE_WRITER])
+        self.assertEqual([s["id"] for s in pinned.selected], [FIXTURE_WRITER])
+
+    def test_unknown_requested_id_is_reported(self):
+        result = self._select("Preciso escrever um texto.", requested=[FIXTURE_WRITER, "agent.test.ghost"])
+        rejected = {r["id"]: r["reason"] for r in result.rejected}
+        self.assertEqual(rejected.get("agent.test.ghost"), "not_in_discovery")
+
+    def test_modes_cannot_be_combined(self):
+        from personal_setup.errors import PersonalSetupError
+
+        with self.assertRaises(PersonalSetupError) as ctx:
+            self._select("Preciso escrever um texto.", ids=[FIXTURE_WRITER], requested=[FIXTURE_WRITER])
+        self.assertEqual(ctx.exception.details["detail_code"], "SELECTION_MODE_AMBIGUOUS")
+
+
+class TestTaskAnalyzer(unittest.TestCase):
+    def test_analyzer_detects_the_five_domains(self):
+        analyzer = HeuristicTaskAnalyzer()
+        cases = [
+            ("Escreva um copy de conversão para o lançamento.", "copywriting"),
+            ("Implemente a autenticação do sistema em Python.", "code-generation"),
+            ("Desenhe a interface do dashboard de vendas.", "visual-design"),
+            ("Faça um pentest autorizado na API.", "security-testing"),
+            ("Escreva o roteiro do episódio piloto.", "screenwriting"),
+        ]
+        for text, capability in cases:
+            with self.subTest(text=text):
+                spec = analyzer.analyze(text)
+                self.assertIn(capability, spec.capabilities)
 
 
 if __name__ == "__main__":

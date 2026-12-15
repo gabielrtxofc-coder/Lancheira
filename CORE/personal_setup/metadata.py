@@ -529,17 +529,17 @@ def _semantic_errors(data: dict[str, Any]) -> list[str]:
         # a component that can only be pulled as a dependency is fine, but warn-worthy
         pass
     entrypoints = data.get("entrypoints") or {}
-    names = [e.get("name") for e in entrypoints.get("mcp", [])]
+    names = [e.get("name") for e in entrypoints.get("tools", [])]
     if len(names) != len(set(names)):
-        errors.append("$.entrypoints.mcp: duplicate entrypoint names")
+        errors.append("$.entrypoints.tools: duplicate entrypoint names")
     return errors
 
 
 def _semantic_warnings(data: dict[str, Any]) -> list[str]:
     warnings: list[str] = []
-    if data.get("type") == "tool" and not (data.get("entrypoints") or {}).get("mcp"):
+    if data.get("type") == "tool" and not (data.get("entrypoints") or {}).get("tools"):
         warnings.append(
-            f"{data.get('id')}: tool has no MCP entrypoint; it will be advisory-only "
+            f"{data.get('id')}: tool declares no entrypoint; it will be advisory-only "
             "(no callable interface enforced by the runtime)."
         )
     if data.get("type") == "tool" and "tools:execute" not in data["permissions"]["grants"]:

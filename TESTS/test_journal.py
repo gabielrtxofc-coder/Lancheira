@@ -100,45 +100,45 @@ class TestJournal(unittest.TestCase):
 
 
 class TestExecutionJournaling(unittest.TestCase):
+    def _fixture_runtime(self):
+        from support import TempRepo, add_standard_catalog
+
+        repo = TempRepo()
+        self.addCleanup(repo.cleanup)
+        add_standard_catalog(repo)
+        return repo.runtime()
+
     def test_lifecycle_events_are_recorded_in_order(self):
-        from support import REPO_ROOT
-        from personal_setup.session import PersonalSetupSession
+        runtime = self._fixture_runtime()
+        execution = runtime.start_execution("fixture journaling task")
+        found = execution.discover(explicit={"capabilities": ["writing-capability"]})
+        selection = execution.select(found)
+        execution.activate([s["id"] for s in selection.selected])
+        execution.read(selection.selected[0]["id"])
+        execution.close()
 
-        with tempfile.TemporaryDirectory() as tmp:
-            session = PersonalSetupSession(REPO_ROOT, journal_root=tmp)
-            execution = session.start_execution("campanha de anúncios")
-            execution.discover()
-            selection = execution.select(execution.discover().candidates)
-            execution.activate([s["id"] for s in selection.selected])
-            execution.read(selection.selected[0]["id"])
-            execution.close()
-
-            events = [e["event"] for e in session.journal.read(execution_id=execution.execution_id)]
-            ordered = [
-                "execution.started",
-                "task.discovered",
-                "task.selected",
-                "components.activated",
-                "component.read",
-                "execution.closed",
-            ]
-            positions = [events.index(name) for name in ordered]
-            self.assertEqual(positions, sorted(positions))
+        events = [e["event"] for e in runtime.journal.read(execution_id=execution.execution_id)]
+        ordered = [
+            "execution.started",
+            "task.discovered",
+            "task.selected",
+            "components.activated",
+            "component.read",
+            "execution.closed",
+        ]
+        positions = [events.index(name) for name in ordered]
+        self.assertEqual(positions, sorted(positions))
 
     def test_every_activation_carries_a_receipt(self):
-        from support import REPO_ROOT
-        from personal_setup.session import PersonalSetupSession
-
-        with tempfile.TemporaryDirectory() as tmp:
-            session = PersonalSetupSession(REPO_ROOT, journal_root=tmp)
-            execution = session.start_execution("campanha de anúncios")
-            execution.discover()
-            selection = execution.select(execution.discover().candidates)
-            execution.activate([s["id"] for s in selection.selected])
-            for component_id in execution.active:
-                self.assertTrue(session.has_receipt(component_id), component_id)
-            events = [e["event"] for e in session.journal.read(execution_id=execution.execution_id)]
-            self.assertEqual(events.count("receipt.issued"), len(execution.active))
+        runtime = self._fixture_runtime()
+        execution = runtime.start_execution("fixture journaling task")
+        found = execution.discover(explicit={"capabilities": ["writing-capability"]})
+        selection = execution.select(found)
+        execution.activate([s["id"] for s in selection.selected])
+        for component_id in execution.active:
+            self.assertTrue(runtime.has_receipt(component_id), component_id)
+        events = [e["event"] for e in runtime.journal.read(execution_id=execution.execution_id)]
+        self.assertEqual(events.count("receipt.issued"), len(execution.active))
 
 
 if __name__ == "__main__":

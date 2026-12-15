@@ -313,48 +313,25 @@ class TestGraphEdgeCases(unittest.TestCase):
 
 
 class TestRealRepositoryResolution(unittest.TestCase):
+    """The official catalog resolves cleanly: five standalone agents, no edges."""
+
     def setUp(self):
         self.registry = CapabilityRegistry.build(REPO_ROOT)
         self.resolver = DependencyResolver(self.registry)
 
-    def test_marketing_chain(self):
-        result = self.resolver.resolve(["agent.marketing.copywriter"], permissions=PERMS)
-        self.assertTrue(result.ok)
-        self.assertEqual(
-            set(result.ids()),
-            {
-                "agent.marketing.copywriter",
-                "skill.marketing.direct-response-copywriting",
-                "rule.global.context-economy",
-            },
-        )
-        self.assertEqual(
-            [d["id"] for d in result.optional_available],
-            ["tool.marketing.market-research-tool"],
-        )
+    def test_every_real_agent_resolves_standalone(self):
+        ids = [i for i in self.registry.ids() if i.startswith("agent.")]
+        self.assertEqual(len(ids), 5)
+        for cid in ids:
+            with self.subTest(cid=cid):
+                result = self.resolver.resolve([cid], permissions=PERMS)
+                self.assertTrue(result.ok)
+                self.assertEqual(result.ids(), [cid])
+                self.assertEqual(result.optional_available, [])
 
-    def test_engineering_chain_shares_dependencies_once(self):
-        result = self.resolver.resolve(
-            ["agent.engineering.debugger", "agent.engineering.developer"], permissions=PERMS
-        )
-        ids = result.ids()
-        self.assertEqual(ids.count("skill.engineering.ponytail-debugging"), 1)
-        self.assertEqual(ids.count("rule.global.context-economy"), 1)
-        # the code-analysis tool is an optional dependency of the developer and a
-        # conditional one of the debugger, so it is proposed, never auto-loaded
-        self.assertNotIn("tool.engineering.code-analysis-tool", ids)
-        self.assertIn(
-            "tool.engineering.code-analysis-tool",
-            [d["id"] for d in result.optional_available],
-        )
-
-    def test_dependency_order_puts_dependencies_first(self):
-        result = self.resolver.resolve(["agent.marketing.copywriter"], permissions=PERMS)
-        order = result.ids()
-        self.assertLess(
-            order.index("skill.marketing.direct-response-copywriting"),
-            order.index("agent.marketing.copywriter"),
-        )
+    def test_catalog_has_no_dependency_edges(self):
+        for comp in self.registry.all():
+            self.assertEqual(comp.get("dependencies"), [], comp["id"])
 
 
 if __name__ == "__main__":

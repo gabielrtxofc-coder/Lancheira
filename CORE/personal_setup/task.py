@@ -36,6 +36,9 @@ CAPABILITY_LEXICON: dict[str, list[str]] = {
     "documentation": ["documentação", "documentacao", "documentation", "readme", "manual"],
     "planning": ["planejar", "planejamento", "plan", "roadmap", "cronograma"],
     "security-review": ["segurança", "seguranca", "security", "vulnerabilidade", "pentest"],
+    "security-testing": ["pentest", "penetration test", "vulnerabilidade", "vulnerability", "exploit", "security assessment", "segurança ofensiva", "seguranca ofensiva"],
+    "visual-design": ["design", "design visual", "ux", "ui", "interface", "layout", "tipografia", "identidade visual", "wireframe", "protótipo", "prototipo"],
+    "screenwriting": ["roteiro", "roteirista", "screenplay", "screenwriter", "roteiro de série", "roteiro de serie", "personagem", "roteirização", "roteirizacao"],
     "product-management": ["produto", "product", "backlog", "priorização"],
     "pricing": ["preço", "preco", "pricing", "precificação"],
     "launch": ["lançamento", "lancamento", "launch", "go-to-market"],
@@ -58,7 +61,9 @@ CATEGORY_LEXICON: dict[str, list[str]] = {
     "research": ["pesquisa", "research", "estudo", "fontes", "sources", "investigar"],
     "business": ["negócio", "negocio", "empresa", "business", "finanças", "financeiro"],
     "ops": ["operação", "operacao", "infra", "devops", "monitoramento"],
-    "security": ["segurança", "seguranca", "security", "vulnerabilidade"],
+    "security": ["segurança", "seguranca", "security", "vulnerabilidade", "pentest", "vulnerability", "exploit"],
+    "design": ["design", "ux", "ui", "interface", "layout", "identidade visual", "wireframe", "protótipo", "prototipo", "tipografia", "estética", "estetica"],
+    "entertainment": ["roteiro", "roteirista", "série", "serie", "episódio", "episodio", "storytelling", "narrativa", "entretenimento", "roteirização", "roteirizacao"],
     "generic": [],
 }
 

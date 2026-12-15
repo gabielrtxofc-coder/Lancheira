@@ -8,9 +8,7 @@ Commands:
   registry list [filters]       list compact component metadata
   registry get ID               show one component's metadata
   discover "task" [--limit N]   discovery only (no execution, no loading)
-  run --task "..." [--activate ID ...] [--select auto|types]
-  demo [A|B|C|D|E|F|all]        run the demonstration scenarios
-  mcp [--stdio]                 manifest (default) or JSON-RPC-ish line server
+  run --task "..." [--activate ID ...] [--select-types T ...]
   journal [--execution ID]      show journal records
   tool-call NAME --arg k=v      call a tool inside a short-lived execution
   selftest                      run the test suite
@@ -39,31 +37,31 @@ def _error(code: str, message: str, **details) -> None:
                                              "details": details}}, indent=2))
 
 
-def _session(args, **kwargs):
-    from personal_setup.session import PersonalSetupSession
+def _runtime(args, **kwargs):
+    from personal_setup.runtime import PersonalSetupRuntime
 
-    return PersonalSetupSession(args.root or REPO_ROOT, **kwargs)
+    return PersonalSetupRuntime(args.root or REPO_ROOT, **kwargs)
 
 
 def cmd_info(args) -> int:
-    session = _session(args)
-    _json(session.describe() | {"registry": session.registry_info()})
+    runtime = _runtime(args)
+    _json(runtime.describe() | {"registry": runtime.registry_info()})
     return 0
 
 
 def cmd_registry(args) -> int:
     from personal_setup.registry import FilterSpec
 
-    session = _session(args)
+    runtime = _runtime(args)
     if args.action == "build":
-        _json(session.rebuild_registry())
+        _json(runtime.rebuild_registry())
         return 0
     if args.action == "validate":
-        health = session.registry.validate()
+        health = runtime.registry.validate()
         _json(health)
         return 0 if health["ok"] else 1
     if args.action == "list":
-        results = session.registry.search(
+        results = runtime.registry.search(
             FilterSpec(
                 type=args.type,
                 category=args.category,
@@ -87,7 +85,7 @@ def cmd_registry(args) -> int:
         )
         return 0
     if args.action == "get":
-        _json(session.registry.get(args.id))
+        _json(runtime.registry.get(args.id))
         return 0
     return 2
 
@@ -96,9 +94,9 @@ def cmd_discover(args) -> int:
     from personal_setup.discovery import discover
     from personal_setup.task import HeuristicTaskAnalyzer
 
-    session = _session(args)
+    runtime = _runtime(args)
     spec = HeuristicTaskAnalyzer().analyze(args.task)
-    result = discover(session.registry, spec, limit=args.limit)
+    result = discover(runtime.registry, spec, limit=args.limit)
     _json(result.to_dict())
     return 0
 
@@ -107,7 +105,7 @@ def cmd_run(args) -> int:
     """Run a task from the command line.
 
     The CLI is a *host*: it owns the authority ceiling.  Three rules apply, and
-    they are the same ones the library and the MCP facade enforce:
+    they are the same ones the library enforces:
 
     * the profile is a **ceiling**, never a grant -- ``--profile`` can only
       narrow within what the CLI host allows, and the default is the narrowest
@@ -139,7 +137,7 @@ def cmd_run(args) -> int:
         return 2
 
     # The CLI host's ceiling is the "builder" profile: read, activate, filesystem,
-    # code, network, tools -- everything a local engineering/marketing session
+    # code, network, tools -- everything a local engineering/marketing workflow
     # needs.  Shell and secrets are deliberately outside it.
     host_profile = "builder"
     grantable = sorted(
@@ -156,18 +154,18 @@ def cmd_run(args) -> int:
         label="cli-host",
     )
     try:
-        session = _session(args, policy=policy)
+        runtime = _runtime(args, policy=policy)
         try:
             extra: list[str] = []
             if args.grant:
                 # Explicit host-authorised grant. Still bounded by `grantable`.
-                session.grant(args.grant, purpose="cli --grant")
+                runtime.grant(args.grant, purpose="cli --grant")
                 extra = list(args.grant)
             requested = None
             if args.permission:
                 requested = sorted(set(args.permission) | set(extra))
             execution = start_execution(
-                session,
+                runtime,
                 args.task,
                 permissions=requested,
                 permissions_profile=args.profile,
@@ -175,10 +173,7 @@ def cmd_run(args) -> int:
         except PersonalSetupError as exc:
             _error(exc.code, exc.message, **exc.details)
             return 2
-        try:
-            return _run_lifecycle(args, execution)
-        finally:
-            session.close(reason="cli-run-finished")
+        return _run_lifecycle(args, execution)
     except PersonalSetupError as exc:
         _error(exc.code, exc.message, **exc.details)
         return 2
@@ -219,46 +214,16 @@ def _run_lifecycle(args, execution) -> int:
     return 0
 
 
-def cmd_demo(args) -> int:
-    from personal_setup.demo import run_demo
-
-    scenarios = (
-        ["A", "B", "C", "D", "E", "F"]
-        if args.scenario in (None, "all")
-        else [args.scenario.upper()]
-    )
-    _json(run_demo(args.root or REPO_ROOT, scenarios))
-    return 0
-
-
-def cmd_mcp(args) -> int:
-    from personal_setup.mcp import McpFacade
-
-    session = _session(args)
-    facade = McpFacade(session)
-    if not args.stdio:
-        _json(facade.manifest())
-        return 0
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        if line in ("quit", "exit"):
-            break
-        print(facade.handle_json(line), flush=True)
-    return 0
-
-
 def cmd_journal(args) -> int:
-    session = _session(args)
-    _json(session.journal.read(execution_id=args.execution))
+    runtime = _runtime(args)
+    _json(runtime.journal.read(execution_id=args.execution))
     return 0
 
 
 def cmd_tool_call(args) -> int:
     from personal_setup.execution import start_execution
 
-    session = _session(args, extra_permissions=["tools:execute"])
+    runtime = _runtime(args, extra_permissions=["tools:execute"])
     component = args.component
     arguments = {}
     for pair in args.arg or []:
@@ -270,11 +235,11 @@ def cmd_tool_call(args) -> int:
                 arguments[key] = json.loads(value)
             except json.JSONDecodeError:
                 arguments[key] = value
-    execution = start_execution(session, "tool call")
+    execution = start_execution(runtime, "tool call")
     if component is None:
         matches = [
-            c for c in session.registry.by_type("tool")
-            if any(e["name"] == args.name for e in (c.get("entrypoints") or {}).get("mcp", []))
+            c for c in runtime.registry.by_type("tool")
+            if any(e["name"] == args.name for e in (c.get("entrypoints") or {}).get("tools", []))
         ]
         if not matches:
             print(json.dumps({"ok": False, "error": f"No tool named {args.name}"}))
@@ -336,14 +301,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="operator grant of a permission the CLI host is allowed to delegate",
     )
     p.set_defaults(func=cmd_run)
-
-    p = sub.add_parser("demo", help="run demonstration scenarios")
-    p.add_argument("scenario", nargs="?", default="all")
-    p.set_defaults(func=cmd_demo)
-
-    p = sub.add_parser("mcp", help="MCP manifest or stdio server")
-    p.add_argument("--stdio", action="store_true")
-    p.set_defaults(func=cmd_mcp)
 
     p = sub.add_parser("journal", help="read the journal")
     p.add_argument("--execution")

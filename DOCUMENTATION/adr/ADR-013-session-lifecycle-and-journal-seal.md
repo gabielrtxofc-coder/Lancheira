@@ -1,6 +1,12 @@
 # ADR-013 — Session lifecycle: explicit revocation and sealed journals
 
-**Status:** accepted · **Date:** 2026-12-09 · **Related:** ADR-005, ADR-009
+**Status:** substituída em parte pelo [ADR-014](ADR-014-scope-simplification.md) · **Date:** 2026-12-09 · **Related:** ADR-005, ADR-009
+
+> **Nota histórica (2026-12-14):** o ciclo de vida de sessões conversacionais
+> (`session.close()`, `ps_end_session`, `ps_session_info`, `SESSION_CLOSED`)
+> deixou o produto (ADR-014); o escopo com ciclo de vida é a **execução**
+> (`execution.close()`). O selo de integridade do journal (item 3) permanece
+> válido e implementado.
 
 ## Context
 

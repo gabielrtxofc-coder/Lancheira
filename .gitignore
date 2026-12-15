@@ -1,7 +1,6 @@
 # Runtime artifacts — journals are local, volatile audit trails, not source.
-RUNTIME/journal.jsonl
-RUNTIME/security.log.jsonl
-RUNTIME/*.tmp
+# They are generated at execution time under .runtime/ (created on demand).
+.runtime/
 
 # Python
 __pycache__/
@@ -19,6 +18,3 @@ Thumbs.db
 *.swp
 .idea/
 .vscode/
-
-# Session journals created by CLI runs at the repository root
-.runtime/

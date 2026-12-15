@@ -2,23 +2,17 @@
 
 Quick start (Python)::
 
-    from personal_setup import open_session
+    from personal_setup import open_runtime
     from personal_setup.policy import HostPolicy
 
     # The host decides the authority ceiling; agents only ever narrow it.
-    session = open_session("/path/to/repo", policy=HostPolicy.restrictive())
-    execution = session.start_execution("Desenvolva uma campanha de anúncios")
+    runtime = open_runtime("/path/to/repo", policy=HostPolicy.restrictive())
+    execution = runtime.start_execution("Desenvolva uma campanha de anúncios")
     found = execution.discover()
     selection = execution.select(found)          # carries its discovery receipt
     execution.activate([s["id"] for s in selection.selected])
     print(execution.read(selection.selected[0]["id"])["content"])
-    execution.close()
-
-Quick start (MCP/JSON)::
-
-    from personal_setup import mcp
-    facade = mcp.McpFacade()
-    print(facade.handle("ps_describe"))
+    execution.close()                            # revokes the execution scope
 """
 
 from __future__ import annotations
@@ -39,7 +33,6 @@ from .errors import (
     UnknownComponentError,
 )
 from .execution import Execution, register_tool_handler, start_execution
-from .mcp import McpFacade
 from .metadata import (
     COMPONENT_TYPES,
     METADATA_FENCE,
@@ -50,7 +43,7 @@ from .metadata import (
 )
 from .policy import PERMISSION_PROFILES, DiscoveryReceipt, HostPolicy, ReceiptLedger
 from .registry import CapabilityRegistry, FilterSpec, compact_view
-from .session import PersonalSetupSession, open_session
+from .runtime import PersonalSetupRuntime, open_runtime
 from .task import HeuristicTaskAnalyzer, TaskSpec
 from .util import RUNTIME_VERSION, SPEC_VERSION
 
@@ -71,12 +64,11 @@ __all__ = [
     "FilterSpec",
     "HeuristicTaskAnalyzer",
     "METADATA_FENCE",
-    "McpFacade",
     "MetadataValidationError",
     "PermissionDeniedError",
     "PersonalSetupError",
     "PERMISSION_PROFILES",
-    "PersonalSetupSession",
+    "PersonalSetupRuntime",
     "ReceiptError",
     "ReceiptLedger",
     "RUNTIME_VERSION",
@@ -92,7 +84,7 @@ __all__ = [
     "discover",
     "extract_metadata_block",
     "load_component_file",
-    "open_session",
+    "open_runtime",
     "parse_simple_yaml",
     "register_tool_handler",
     "select",

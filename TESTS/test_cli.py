@@ -30,7 +30,7 @@ class TestCli(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
         self.assertIn("entrypoints", payload)
-        self.assertGreaterEqual(payload["registry"]["components"], 10)
+        self.assertEqual(payload["registry"]["components"], 5)
 
     def test_registry_validate(self):
         result = run_cli("registry", "validate")
@@ -54,29 +54,22 @@ class TestCli(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertTrue(payload["candidates"])
         self.assertEqual(payload["candidates"][0]["id"], "agent.marketing.copywriter")
-        self.assertNotIn("## Instructions", result.stdout)
+        self.assertNotIn("Identidade e responsabilidade", result.stdout)
 
     def test_run_full_flow(self):
         result = run_cli("run", "--task", "Analise e corrija um erro de código no pagamento.")
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
         self.assertTrue(payload["activation"]["activated"])
-        self.assertTrue(all(".marketing." not in c["id"] for c in payload["active"]))
+        self.assertIn("agent.engineering.software-engineer", payload["activation"]["activated"])
         self.assertTrue(payload["closed"]["closed"])
 
-    def test_mcp_manifest(self):
-        result = run_cli("mcp")
+    def test_run_close_reports_receipt_revocation(self):
+        result = run_cli("run", "--task", "Escreva um anúncio de conversão para o lançamento.")
+        self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
-        self.assertEqual(payload["name"], "personal-setup")
-        self.assertGreaterEqual(len(payload["tools"]), 12)
-
-    def test_mcp_stdio_server(self):
-        request = json.dumps({"method": "ps_describe", "params": {}}) + "\n"
-        result = run_cli("mcp", "--stdio", stdin=request)
-        lines = [line for line in result.stdout.splitlines() if line.strip()]
-        self.assertTrue(lines)
-        payload = json.loads(lines[0])
-        self.assertTrue(payload["ok"])
+        self.assertIn("agent.marketing.copywriter", payload["activation"]["activated"])
+        self.assertGreaterEqual(payload["closed"]["receipts_revoked"], 1)
 
     def test_errors_are_json(self):
         result = run_cli("registry", "get", "agent.does.not.exist")
@@ -84,6 +77,11 @@ class TestCli(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["error"]["code"], "UNKNOWN_COMPONENT")
+
+    def test_removed_commands_are_gone(self):
+        for args in (["demo"], ["mcp"], ["mcp", "--stdio"]):
+            result = run_cli(*args)
+            self.assertNotEqual(result.returncode, 0, args)
 
 
 if __name__ == "__main__":

@@ -1,532 +1,257 @@
-# Agent Integration Contract
+# Contrato de Integração — Lancheira
 
-**Applies to:** any agent, in any language, on any host, backed by any model.
-**Spec version:** `1.0.0` · **Runtime version:** `0.1.0`
-
-This document is the complete, vendor-neutral contract for using a Personal
-Setup library. Nothing in it depends on Claude Code, Codex, OpenAI, Anthropic or
-any specific framework. If an agent can read files and make calls, it can use
-Personal Setup.
+> **Para agentes compatíveis com a Lancheira.**
+> Este documento é o contrato estável entre o agente e a biblioteca.
 
 ---
 
-## 0. Minimum requirements
+## 1. Visão Geral
 
-An integrating agent needs exactly four things:
+A Lancheira é uma **biblioteca de capacidades**: o agente descobre, seleciona,
+ativa e lê capacidades (agentes, skills, tools, workflows, rules) a partir de um
+catálogo versionado em um repositório.
 
-| # | Requirement | Why |
-|---|---|---|
-| 1 | Read text files from a filesystem **or** call an HTTP/stdio endpoint | to reach the registry and the runtime |
-| 2 | Persist an `execution_id` between turns | the scope lives across calls |
-| 3 | Send and parse JSON | every response is JSON |
-| 4 | Know the repository root | configured once, e.g. `PERSONAL_SETUP_ROOT` |
+Duas portas de entrada sobre a **mesma** API:
 
-No SDK, no model, no vendor account, no network service is required. The
-reference runtime is Python 3.11 with zero third-party dependencies, but the
-contract is language-agnostic: everything below can be implemented by a shell
-script that reads `REGISTRY/index.json` and then the component `.md` files.
+1. **Biblioteca Python** (`CORE/personal_setup/`) — para agentes em Python e
+   para testes.
+2. **CLI** (`bin/pspec`) — para agentes com acesso a shell.
+
+A unidade de trabalho é a **tarefa/escopo de execução**. O agente abre uma
+execução, trabalha e encerra; o encerramento revoga o escopo. Não existe
+gerenciamento de sessões conversacionais (ver
+[ADR-014](adr/ADR-014-scope-simplification.md)).
+
+### Conceitos
+
+- **Capacidade** — especialização operacional autocontida, embutida em um
+  arquivo Markdown.
+- **Componente** — arquivo Markdown com frontmatter YAML (metadados) + corpo
+  (instruções).
+- **Registry** — índice de todos os componentes do repositório.
+- **Escopo de execução** — ciclo de vida `discover → select → activate → … →
+  close` em torno de uma tarefa. A ativação é limitada ao escopo.
+- **Recibos de descoberta/seleção** — identidade verificável (agora legível
+  offline) vinculando cada fase à tarefa e à execução.
+- **Manifesto de ferramentas** — quando um componente declara
+  `entrypoints.tools`, seu manifesto expõe ferramentas executáveis do runtime.
+  Não há componentes com ferramentas hoje.
 
 ---
 
-## 1. Three entry points, one contract
+## 2. Fluxo Canônico
 
-### 1a. MCP / JSON tool interface (recommended for LLM hosts)
-
-Expose these 15 tools to the model. The manifest is available from:
-
-```bash
-bin/pspec mcp            # prints the tool manifest as JSON
-bin/pspec mcp --stdio    # one JSON request per line, one response per line
+```
+descobrir (discover) → selecionar (select) → ativar (activate) → trabalhar → encerrar (close)
 ```
 
-Request format (line-delimited):
+| Etapa | Ação | Obrigatório? | Observação |
+|---|---|---|---|
+| 1 | `start_execution(task)` | ✅ | Define a tarefa e o escopo. |
+| 2 | `discover(...)` | ✅ | Apresenta candidatos por ordem de confiança. |
+| 3 | `select(...)` | ✅ | Atualiza a lista branca de ativação. A ativação exige seleção. |
+| 4 | `activate(ids)` | ✅ | Traz as capacidades para o escopo. |
+| 5 | `read(id)` / `call_tool(...)` | Conforme a tarefa | Operações dentro do escopo. |
+| 6 | `close(reason)` | ✅ | Revoga o escopo: descarrega componentes e revoga recibos. |
 
-```json
-{"method": "ps_discover", "params": {"task": "Desenvolva uma campanha de anúncios."}}
-```
+**O encerramento é obrigatório.** Uma execução encerrada recusa qualquer
+operação posterior.
 
-Response format:
+---
 
-```json
-{"ok": true, "candidates": [...], "discovery_receipt": {"receipt": "rcpt_…", "…": "…"}}
-{"ok": false, "error": {"code": "SCOPE_VIOLATION", "message": "...", "details": {...}}}
-```
-
-### 1b. CLI (for agents with shell access)
-
-```bash
-bin/pspec info
-bin/pspec registry list --category marketing
-bin/pspec registry get agent.marketing.copywriter
-bin/pspec discover "Desenvolva uma campanha de anúncios para um produto digital."
-bin/pspec run --task "Analise e corrija um erro de código."
-bin/pspec demo all
-bin/pspec registry validate
-```
-
-Every command prints JSON to stdout. Exit code `0` means success; `1` means the
-operation failed and stdout contains `{"ok": false, "error": {...}}`.
-
-### 1c. Python library
+## 3. Porta: Biblioteca Python
 
 ```python
 import sys
-sys.path.insert(0, "/path/to/Lancheira/CORE")
+sys.path.insert(0, "CORE")
 
-from personal_setup import open_session
+from personal_setup.runtime import open_runtime
 
-session = open_session("/path/to/Lancheira")
-execution = session.start_execution("Desenvolva uma campanha de anúncios.")
+runtime = open_runtime()
+execution = runtime.start_execution("Escreva um anúncio de conversão.")
+
+# 1) Descobrir
+found = execution.discover()
+# found.candidates -> [{"id", "name", "type", "category", "capabilities", "match"}]
+# found.discovery_receipt_token -> recibo da descoberta
+
+# 2) Selecionar
+selection = execution.select(found)          # ou select(found, ids=[...])
+# selection.selected -> [{"id", "name"}]     # autoriza a ativação
+# selection.selection_receipt_token -> recibo da seleção
+
+# 3) Ativar
+execution.activate(["agent.marketing.copywriter"])
+
+# 4) Trabalhar
+payload = execution.read("agent.marketing.copywriter")
+# payload -> {"id", "type", "name", "description", "content", "path", "active"}
+
+# 5) Encerrar (obrigatório)
+execution.close(reason="tarefa concluída")
+# -> {"closed": True, "receipts_revoked": N, ...}
 ```
+
+### APIs principais
+
+```python
+# Runtime
+open_runtime(root=None, *, journal_root=None, policy=None, permissions=None, profile=None)
+runtime.registry          # CapabilityRegistry
+runtime.security_log      # SecurityLog (CSV local)
+runtime.journal           # Journal (JSONL local)
+runtime.start_execution(task_text, *, profile=None, permissions=None, policy=None)
+runtime.get_execution(execution_id)
+runtime.grant(permissions, *, purpose, execution_id="")
+
+# Execution
+execution.execution_id / task_id / task / discovered / selected / active
+execution.discover(text=None, *, explicit=None, limit=25, min_score=1.0,
+                   types=None, category=None)
+execution.select(candidates, *, ids=None, requested=None, types=None,
+                 categories=None, max_components=20, discovery_receipt=None)
+execution.activate(component_ids, *, include_optional_justified_by=None,
+                   reason="selected")
+execution.read(component_id)
+execution.call_tool(name, arguments)      # exige tools:execute
+execution.tool_manifest()                 # ferramentas dos componentes ativos
+execution.unload(token)
+execution.close(reason="completed")
+execution.metrics()
+```
+
+Ferramentas declaradas em `entrypoints.tools` são expostas pelo
+`tool_manifest()` da execução (apenas de componentes ativos) e invocadas via
+`call_tool`, com validação estrita de argumentos pelo `input_schema`
+declarado e handler registrado. Não há componentes com ferramentas hoje.
 
 ---
 
-## 2. The canonical flow
+## 4. Porta: CLI (`bin/pspec`)
 
-```
-describe → start execution → discover → select → plan → activate
-        → read → tools → status → close execution → end session
-```
+```bash
+# Descobrir candidatos (saída JSON)
+python3 bin/pspec discover "Crie uma campanha de lançamento" --top-k 5
 
-**Two rules hold on every surface** (library, CLI, MCP) — they are enforced in
-`Execution`, not in the facade in front of it:
+# Executar um ciclo completo com o perfil default
+python3 bin/pspec run --task "Escreva um anúncio de conversão"
+# -> {"ok": true, "selected": [...], "files_read": N, "components_ignored": N,
+#     "closed": {"closed": true, "receipts_revoked": 1, ...}}
 
-1. **Activation is the consequence of a selection.** Every id passed to
-   `activate`/`ps_activate` must have been *selected* in that execution. A
-   component that discovery merely presented, or that selection rejected, is
-   refused with `COMPONENT_NOT_SELECTED`; one that no discovery ever presented is
-   refused with `ACTIVATION_WITHOUT_DISCOVERY`. No argument, environment
-   variable or alternate entry point re-opens this gate.
-2. **The session ends explicitly.** After `ps_end_session`/`session.close()`
-   every operation is refused with `SESSION_CLOSED`, open executions are closed
-   and every discovery receipt is revoked.
+# Listar catálogo
+python3 bin/pspec registry list
+python3 bin/pspec registry list --type agent --category marketing
 
-Every step below lists: what it does, what it returns, what it *refuses*.
+# Mostrar um componente
+python3 bin/pspec registry show agent.marketing.copywriter
 
-### Step 1 — `ps_describe`
-
-Confirms the deployment is alive and tells the agent what else exists.
-
-```json
-{"method": "ps_describe", "params": {}}
+# Validar registry
+python3 bin/pspec registry validate
 ```
 
-Returns versions, repository path, entrypoints, the list of available tools,
-permission domains, profiles and the location of this contract.
+### Comportamento da CLI
 
-### Step 2 — `ps_registry_query` (optional)
-
-```json
-{"method": "ps_registry_query",
- "params": {"type": "skill", "category": "marketing", "limit": 10}}
-```
-
-Returns compact metadata only (`id`, `name`, `type`, `category`, `description`,
-`capabilities`, `tags`, `status`, `permissions`, `dependency_count`). **No
-instructions.** Use it for browsing or for narrowing before discovery.
-
-### Step 3 — `ps_discover`
-
-```json
-{"method": "ps_discover",
- "params": {
-   "task": "Desenvolva uma campanha de anúncios para um produto digital.",
-   "capabilities": ["advertising"],     // optional, explicit requirements
-   "categories": ["marketing"],         // optional
-   "limit": 25
- }}
-```
-
-Returns `candidates[]` sorted by score with `reasons`, plus `considered`,
-`ignored`, `elapsed_ms`. Still metadata-only.
-
-Refuses: nothing at this stage (read-only). It never loads files.
-
-### Step 4 — `ps_start_execution`
-
-```json
-{"method": "ps_start_execution",
- "params": {
-   "task": "Desenvolva uma campanha de anúncios para um produto digital.",
-   "profile": "operator",
-   "permissions": ["tools:execute"]
- }}
-```
-
-Returns `execution_id`. All further work happens inside that scope.
-
-Profiles (the host chooses; the agent should not widen them itself):
-
-| Profile | Permissions |
+| Comando | Comportamento |
 |---|---|
-| `readonly` | `component:read`, `task:intent`, `execution:manage` |
-| `default` | `component:read`, `component:activate`, `execution:manage`, `task:intent` |
-| `analyst` | `component:read`, `component:activate`, `execution:manage`, `task:intent`, `web:search`, `data:read`, `network:http` |
-| `builder` | `component:read`, `component:activate`, `execution:manage`, `task:intent`, `filesystem:read`, `filesystem:write`, `tools:execute`, `code:execute`, `network:http` |
-| `operator` | everything in `builder` plus `web:search`, `data:read`, `shell:execute` |
+| `discover` | Descoberta determinística; saída JSON. |
+| `run` | Ciclo completo; encerra o escopo ao final (`closed` no resultado). |
+| `registry list/show/validate/build` | Operações de catálogo. |
+| `info` | Status do runtime. |
 
-Profiles are **ceilings, not a ladder**: an execution receives
-`profile ∩ host authority`, so a profile can never exceed what the host
-delegated, and `operator` only means anything on a host policy that allows it.
-`execution:manage` is in `readonly` because it opens a scope — it grants no
-operation inside it.
-
-Refuses: unknown profile, a profile the host does not allow
-(`PROFILE_NOT_PERMITTED`), or a caller without `execution:manage`.
-
-### Step 5 — `ps_select`
-
-```json
-{"method": "ps_select",
- "params": {
-   "execution_id": "exec.1796499459843.1",
-   "candidate_ids": ["agent.marketing.copywriter", "skill.marketing.direct-response-copywriting"],
-   "discovery_receipt": "rcpt_…",
-   "max_components": 8
- }}
-```
-
-Returns `selection.selected[]` (with reasons and permissions), `selection.rejected[]`
-(with `reason`), `selected_ids`.
-
-The agent may pass a subset of candidates (its own judgement) or all of them.
-Anything it omits is simply not selected. Selection never bypasses discovery.
-
-**What `candidate_ids` may be.** One rule covers every spelling:
-
-| you send | means | result |
-|---|---|---|
-| `candidate_ids: [...]` (non-empty) | select from exactly these | only the ids that discovery presented survive; the rest come back in `not_presented` |
-| `candidate_ids: []` | a request to select nothing | refused, `EMPTY_SELECTION`; the receipt is untouched |
-| ids absent from the schema call | not a valid `ps_select` call | `INVALID_PARAMS` |
-
-An empty list is never read as "everything": that would turn a caller mistake into
-a wider selection than was asked for. In the library the same rule applies to
-`select(ids=[])`, `select(requested=[])` and `select([], receipt)`.
-
-**One selection per receipt.** The claim is taken atomically *before* any selection
-work and released if the selection fails, so a receipt never backs two selections:
-
-- a second attempt while one is in flight is refused with `RECEIPT_IN_USE`;
-- an attempt after a successful one is refused with `RECEIPT_REPLAYED`;
-- a **failed** attempt (permission denial, malformed argument, internal error) or a
-  **zero-result** attempt (filters excluded everything) releases the claim — the
-  discovery stays usable. This is deliberate: a caller that made a mistake, or
-  whose filter matched nothing, has not obtained a selection and must be able to
-  retry without re-running discovery.
-
-Refuses: `EMPTY_SELECTION`, `RECEIPT_IN_USE`, `RECEIPT_REPLAYED`,
-`CANDIDATE_NOT_DISCOVERED`.
-
-### Step 6 — `ps_plan`
-
-```json
-{"method": "ps_plan",
- "params": {"execution_id": "exec...", "component_ids": ["agent.marketing.copywriter"]}}
-```
-
-Dry-run dependency resolution. Returns `order`, `missing`, `cycles`, `conflicts`,
-`optional_available`, `conditional_skipped`. **Nothing is loaded.** Use it to see
-what activation would cost before paying for it.
-
-### Step 7 — `ps_activate`
-
-```json
-{"method": "ps_activate",
- "params": {
-   "execution_id": "exec...",
-   "component_ids": ["agent.marketing.copywriter", "skill.marketing.direct-response-copywriting"],
-   "include_optional_justified_by": {
-     "tool.marketing.market-research-tool": "The brief asks to validate the audience."
-   }
- }}
-```
-
-Returns `activated[]`, `already_active[]`, `order`, `kinds`,
-`optional_available[]`, `conditional_skipped[]`, `duplicates_prevented`,
-`elapsed_ms`, `active_total`.
-
-Required and conditional dependencies are resolved and loaded automatically.
-Optional dependencies load **only** when named in
-`include_optional_justified_by` with a reason.
-
-Refuses:
-- `ACTIVATION_WITHOUT_DISCOVERY` — no discovery in this execution ever presented
-  the id;
-- `COMPONENT_NOT_SELECTED` — discovery presented it, but this execution never
-  *selected* it (including: selection rejected it for missing permissions);
-- `MISSING_GRANTS` / `CONSENT_REQUIRED` — permissions not held;
-- `DEPENDENCY_MISSING` / `DEPENDENCY_CYCLE` / `DEPENDENCY_SPEC_CONFLICT` /
-  `DEPENDENCY_PERMISSION_BLOCKED`.
-
-Activation is atomic: on failure, nothing stays active from that call.
-
-### Step 8 — `ps_read`
-
-```json
-{"method": "ps_read",
- "params": {"execution_id": "exec...", "component_id": "agent.marketing.copywriter",
-            "section": "Instructions"}}
-```
-
-Returns `content`, optionally just one H2 `section`.
-
-Refuses: `COMPONENT_NOT_ACTIVE` (registered but not active), `UNKNOWN_COMPONENT`,
-`SECTION_NOT_FOUND`.
-
-### Step 9 — `ps_tools` / `ps_call_tool`
-
-```json
-{"method": "ps_tools", "params": {"execution_id": "exec..."}}
-{"method": "ps_call_tool",
- "params": {"execution_id": "exec...", "name": "market_research_tool",
-            "arguments": {"category": "curso", "question": "objeções"}}}
-```
-
-`ps_tools` lists only tools from active components with their JSON input schema.
-
-`ps_call_tool` requires, in order: `tools:execute` held → tool active →
-arguments valid against the schema → component declares `tools:execute` →
-handler registered in the runtime.
-
-Refuses: `PERMISSION_NOT_HELD`, `TOOL_NOT_AVAILABLE`, `TOOL_INVALID_ARGUMENTS`,
-`TOOL_PERMISSION_UNDECLARED`, `TOOL_HANDLER_MISSING`, `TOOL_EXECUTION_FAILED`.
-
-### Step 10 — `ps_status`
-
-Returns counters, timings, active components and journal summary. Use it to
-report cost honestly (how many loaded, how many ignored, how many denied).
-
-### Step 11 — `ps_close`
-
-```json
-{"method": "ps_close", "params": {"execution_id": "exec...", "reason": "completed"}}
-```
-
-Revokes every active component, drops the execution's receipts and seals its
-scope. After this, **every** operation on that execution returns
-`EXECUTION_CLOSED`.
-
-### Step 12 — `ps_session_info`
-
-```json
-{"method": "ps_session_info", "params": {}}
-```
-
-Read-only: session id, `open`/`closed_at`, the host policy it is bound to
-(fingerprint, ceiling, default profile, grantable set), the effective permission
-set, live executions and receipt counters. Callable even on a closed session —
-it is the answer to "why is everything refusing me?".
-
-### Step 13 — `ps_end_session`
-
-```json
-{"method": "ps_end_session", "params": {"reason": "work complete"}}
-```
-
-Ends the session: closes every open execution, revokes every discovery receipt,
-writes `session.closed`, and seals both journals with an integrity digest
-(`journal.seal`). From then on every call — including `ps_start_execution` and
-`ps_end_session` itself — returns `SESSION_CLOSED`. Only `ps_session_info`
-still answers.
-
-Call this when the work is finished. It is the difference between "the process
-will probably exit" and "the authority was withdrawn and proved to be".
+O perfil de permissões da CLI é fixado por comando (`run` usa `builder`) e
+`--grant` só restringe: só permissões dentro do teto do perfil são aceitas.
+Permissões destrutivas (`shell:execute`, `secret:read`) não são concedíveis
+pela CLI.
 
 ---
 
-### 2.1 State across calls — important for CLI hosts
+## 5. Garantias de Segurança
 
-An execution lives **inside the runtime process**. Two ways to keep it alive:
+Estas garantias valem para **ambas** as portas (impostas pelo runtime, não pela
+interface):
 
-| Host style | Requirement |
-|---|---|
-| MCP/stdio session (`bin/pspec mcp --stdio`) | one long-lived process; state survives every line. **Recommended.** |
-| Library (`open_session()`) | one process per session; keep the object. |
-| One process per command (e.g. `bin/pspec run`) | the runtime can only do the whole lifecycle in one command; an `execution_id` from a finished process is not reusable. |
+| # | Garantia | Mecanismo | Violação |
+|---|---|---|---|
+| 1 | Metadados obrigatórios | Parser + schema | Erro de validação |
+| 2 | Nenhum componente sem registro | Registry obrigatório | `COMPONENT_NOT_FOUND` |
+| 3 | Escopo de capacidade | `Execution` com escopo | `SCOPE_VIOLATION` |
+| 4 | Permissão explícita | `HostPolicy` (sem wildcard) | `AUTHORITY_DENIED` |
+| 5 | Recibo de descoberta vinculado | `discovery_receipt_token` | `RECEIPT_REQUIRED` / `RECEIPT_WRONG_RUNTIME` / `RECEIPT_WRONG_EXECUTION` |
+| 6 | Seleção autoriza ativação | `selected` atualizado por `select` | `COMPONENT_NOT_SELECTED` (`not_in_discovery` quando nunca apresentado) |
+| 7 | Contenção de caminhos | `safe_relpath`/`path_is_contained` | Recusa de `ValueError` |
+| 8 | Atomicidade | Tempos de registro e índice | Falha `fail-closed` |
+| 9 | Integridade do índice | Validação + digest | `DRIFT_DETECTED` |
+| 10 | Ativação autoritativa | `activation_gate` | `ACTIVATION_WITHOUT_DISCOVERY` / `COMPONENT_NOT_SELECTED` |
+| 11 | Contenção de corrida | Claims de receipt + lock | `RECEIPT_IN_USE` |
+| 12 | Anti-misativação | ID match + componente descoberto | `COMPONENT_NOT_DISCOVERED` |
+| 13 | Encerramento revoga | `Execution.close()` | Recusas pós-fechamento |
 
-**There is no waiver.** A host that spawns one process per call must run
-`bin/pspec mcp --stdio` as a daemon (option a) or perform the whole lifecycle
-inside the single command. Discovery receipts are bound to the execution and
-the session that produced them and cannot be handed to another process, so a
-per-process host simply cannot activate anything it did not discover in that
-same process.
+A proteção de caminhos contém caminhos **dentro do repositório**; ela não é
+sandbox de sistema operacional (ver [LIMITATIONS](LIMITATIONS.md)).
 
-> Earlier revisions of this document described
-> `PERSONAL_SETUP_ALLOW_UNDISCOVERED_ACTIVATION=1` as a supported escape
-> hatch. It was a security defect, not a feature: it disabled the receipt check
-> entirely, so any caller could activate any component by id. It has been
-> removed; see ADR-009.
-
-### 2.2 Authority — who decides permissions
-
-The **host** decides. The agent never does. Concretely:
-
-| Party | Can do | Cannot do |
-|---|---|---|
-| Host (process that calls `open_session`) | create a `HostPolicy`, choose its ceiling, list `grantable`, call `session.grant(...)` | — |
-| Agent (MCP client / model) | request a profile the host allows; narrow the permission list; call tools | add a permission, change the ceiling, widen a profile |
-
-- **Profiles are ceilings.** `ps_start_execution(profile="builder")` asks for
-  builder's *maximum*; the execution receives `builder ∩ host authority`.
-  A profile that the host did not allow fails with `PROFILE_NOT_PERMITTED`.
-- **`permissions` is a request.** Anything outside the profile∩authority
-  ceiling fails with `PERMISSION_CEILING_EXCEEDED` and `outside_ceiling` names
-  exactly what was refused. No execution is created on refusal.
-- **Extra authority has one path:** host code calling
-  `session.grant([...], purpose="...")`. It is bounded by the policy's
-  `grantable` set, journalled as `authority.granted`, and refusals are
-  journalled as `authority.grant_refused`.
-- **Fail-safe default:** a session created with no policy is `restrictive`
-  (`component:read`, `component:activate`, `execution:manage`, `task:intent`)
-  and grants nothing extra.
-
-`ps_describe` returns the policy fingerprint, its ceiling and the effective
-permission set, so an agent can always see the exact bound it is under.
-
-### 2.3 Discovery receipts — why `ps_select` needs one
-
-`ps_discover` is the only way to obtain a selection. It returns a
-`discovery_receipt` object:
+### Recibo de descoberta/seleção
 
 ```json
-"discovery_receipt": {
-  "receipt": "rcpt_…",
-  "tool": "ps_select",
-  "parameters": {"discovery_receipt": "rcpt_…"},
-  "component_ids": ["agent.marketing.copywriter", "..."],
-  "expires_in_s": 899.4
+{
+  "v": 1,
+  "kind": "discovery",
+  "execution_id": "exec_xxxxxxxx",
+  "runtime_id": "runtime_xxxxxxxx",
+  "task_id": "task_xxxxxxxx",
+  "candidate_ids": ["agent.marketing.copywriter"],
+  "payload_sha256": "sha256...",
+  "claims": [{"cid": "...", "nonce": "...", "at_ms": 0}],
+  "exp_ms": 60000
 }
 ```
 
-Pass `parameters` to `ps_select` verbatim. The receipt:
-
-- is minted by the runtime with `secrets`, never accepted from a caller;
-- is bound to the execution **and** session that discovered;
-- covers exactly the ids that discovery presented — `candidate_ids` is a
-  filter over that set, never a source of new ids;
-- is single-use (one discovery supports one selection) and expires (900 s);
-- is revoked when the execution closes;
-- **carries the discovery payload.** The runtime stores the full candidate set
-  (type, category, score, reasons) alongside the receipt. `candidate_ids` tells
-  the runtime *which* candidates you want; the runtime decides *what they are*.
-
-That last point matters operationally: `types`, `categories`, the relevance
-floor and the weak-match rejection all run on the stored metadata. If you pass
-`candidate_ids` naming a component that discovery scored 1.4 as a category-only
-match, it is still rejected — naming it does not promote it. And there is no
-parameter for supplying type/category/score yourself; the schema rejects
-unknown properties (`INVALID_PARAMS`).
-
-Refusals: `RECEIPT_REQUIRED`, `RECEIPT_UNKNOWN`, `RECEIPT_WRONG_EXECUTION`,
-`RECEIPT_WRONG_SESSION`, `RECEIPT_EXPIRED`, `RECEIPT_REPLAYED`, `RECEIPT_IN_USE`,
-`CANDIDATE_NOT_DISCOVERED`, `RECEIPT_NO_PAYLOAD`, `EMPTY_SELECTION`.
-
-## 3. Error contract
-
-Every failure is a JSON object with a stable `code` and a `detail_code` in
-`details` where relevant. An agent must be able to branch on these without
-parsing prose.
-
-| `code` | Meaning | Agent action |
-|---|---|---|
-| `SCOPE_VIOLATION` | operation outside the active scope | do not retry; the component is not active |
-| `PERMISSION_DENIED` | permission missing or consent absent | ask the host for a wider profile, or pick another component |
-| `AUTHORITY_VIOLATION` | the request tried to *create* authority, not use it | do not retry; the host must grant it explicitly |
-| `RECEIPT_INVALID` | discovery receipt missing, forged, expired, replayed or in use | re-run `ps_discover`; never reuse a receipt. `RECEIPT_IN_USE` is the one case where retrying the *same* receipt may succeed once the other selection finishes or fails |
-| `COMPONENT_UNAVAILABLE` | component status is disabled/deprecated/archived | choose another component; do not retry |
-| `DEPENDENCY_ERROR` | resolution failed | inspect `details.detail_code`; fix the declaration or the request |
-| `EXECUTION_CLOSED` | scope is sealed | start a new execution |
-| `UNKNOWN_COMPONENT` | id not registered | re-run `ps_registry_query` |
-| `REGISTRY_ERROR` | index/filesystem mismatch | run `bin/pspec registry build` |
-| `METADATA_INVALID` | a component file is malformed | fix the file; see `details.errors` |
-| `INVALID_PARAMS` | arguments don't match the tool schema | correct the arguments |
-| `UNKNOWN_METHOD` | wrong tool name | check `ps_describe` |
-
-`detail_code` values: `SESSION_CLOSED`, `COMPONENT_NOT_ACTIVE`, `UNKNOWN_COMPONENT`,
-`COMPONENT_NOT_SELECTED`, `PATH_ESCAPES_ROOT`,
-`MISSING_GRANTS`, `CONSENT_REQUIRED`, `PERMISSION_NOT_HELD`,
-`ACTIVATION_WITHOUT_DISCOVERY`, `COMPONENT_DISABLED`, `TOOL_NOT_AVAILABLE`,
-`TOOL_INVALID_ARGUMENTS`, `TOOL_PERMISSION_UNDECLARED`, `TOOL_HANDLER_MISSING`,
-`TOOL_EXECUTION_FAILED`, `PERMISSION_CEILING_EXCEEDED`, `PROFILE_NOT_PERMITTED`,
-`GRANT_NOT_AUTHORISED`, `GRANT_EXCEEDS_AUTHORITY`, `POLICY_AMBIGUOUS`,
-`POLICY_INCONSISTENT`, `RECEIPT_REQUIRED`, `RECEIPT_UNKNOWN`,
-`RECEIPT_WRONG_EXECUTION`, `RECEIPT_WRONG_SESSION`, `RECEIPT_EXPIRED`,
-`RECEIPT_REPLAYED`, `RECEIPT_IN_USE`, `CANDIDATE_NOT_DISCOVERED`,
-`RECEIPT_NO_PAYLOAD`, `SELECTION_MODE_AMBIGUOUS`, `EMPTY_SELECTION`,
-`DEPENDENCY_MISSING`, `DEPENDENCY_CYCLE`, `DEPENDENCY_SPEC_CONFLICT`,
-`DEPENDENCY_PERMISSION_BLOCKED`, `REGISTRY_DRIFT`.
+Recibos são voláteis: cada um pertence a uma execução, têm validade curta
+(60s) e não sobrevivem ao encerramento. São emitidos, verificados e revogados
+pelo runtime.
 
 ---
 
-## 4. Host responsibilities
+## 6. Tratamento de Erros
 
-The runtime enforces the boundary for everything that passes through it. The
-host owns everything outside that boundary:
+| Código | Significado |
+|---|---|
+| `COMPONENT_NOT_FOUND` | ID não existe no registry |
+| `SCOPE_VIOLATION` | Tentativa de cruzar limites de escopo |
+| `AUTHORITY_DENIED` | Permissão não concedida pelo host |
+| `RECEIPT_REQUIRED` | Recibo ausente |
+| `RECEIPT_EXPIRED` | Recibo vencido |
+| `RECEIPT_WRONG_RUNTIME` | Recibo de outro runtime |
+| `RECEIPT_WRONG_EXECUTION` | Recibo de outra execução |
+| `RECEIPT_IN_USE` | Recibo reivindicado por outra thread |
+| `RECEIPT_REPLAYED` | Recibo reutilizado |
+| `COMPONENT_NOT_DISCOVERED` | Componente não está nos candidatos descobertos |
+| `COMPONENT_NOT_SELECTED` | Componente não está na lista branca de ativação |
+| `EMPTY_SELECTION` | Nenhum candidato passou no limiar |
+| `INVALID_ARGUMENTS` | Argumentos inválidos |
+| `TOOL_NOT_AVAILABLE` | Ferramenta não disponível |
+| `TOOL_PERMISSION_UNDECLARED` | Permissão não declarada |
+| `TOOL_HANDLER_MISSING` | Handler não registrado |
+| `EXECUTION_CLOSED` | A execução foi encerrada |
 
-1. **Filesystem view.** To make isolation real, run the agent with a filesystem
-   that contains only `REGISTRY/index.json`, the schema, this contract and the
-   *active* component files. Otherwise a direct `cat` bypasses the runtime.
-   See `LIMITATIONS.md` §1 and ADR-006.
-2. **Credential isolation.** Never place secrets in component files. The journal
-   redacts common secret shapes, but redaction is defence in depth, not a vault.
-3. **Profile selection.** Choose the narrowest permission profile that lets the
-   task finish. `ps_start_execution` will not widen it on its own.
-4. **Turn budget.** Close executions you no longer need, and end the session
-   when the work is done (`ps_end_session` / `session.close()`). An open session
-   holds authority; a closed one refuses everything and has sealed its journals.
-
----
-
-## 5. Worked example (complete session)
+Saída de erro estruturada:
 
 ```json
-{"method":"ps_describe","params":{}}
-{"method":"ps_start_execution","params":{"task":"Desenvolva uma campanha de anúncios para um produto digital.","profile":"default"}}
-{"method":"ps_discover","params":{"task":"Desenvolva uma campanha de anúncios para um produto digital.","execution_id":"exec.1"}}
-  → returns candidates + "discovery_receipt": {"receipt": "rcpt_ABC…"}
-{"method":"ps_select","params":{"execution_id":"exec.1","discovery_receipt":"rcpt_ABC…","candidate_ids":["agent.marketing.copywriter","skill.marketing.direct-response-copywriting","workflow.marketing.paid-traffic-campaign"]}}
-{"method":"ps_plan","params":{"execution_id":"exec.1","component_ids":["agent.marketing.copywriter","skill.marketing.direct-response-copywriting","workflow.marketing.paid-traffic-campaign"]}}
-{"method":"ps_activate","params":{"execution_id":"exec.1","component_ids":["agent.marketing.copywriter","skill.marketing.direct-response-copywriting","workflow.marketing.paid-traffic-campaign"]}}
-{"method":"ps_read","params":{"execution_id":"exec.1","component_id":"agent.marketing.copywriter","section":"Instructions"}}
-{"method":"ps_read","params":{"execution_id":"exec.1","component_id":"skill.marketing.direct-response-copywriting"}}
-{"method":"ps_status","params":{"execution_id":"exec.1"}}
-{"method":"ps_close","params":{"execution_id":"exec.1","reason":"completed"}}
-{"method":"ps_end_session","params":{"reason":"work complete"}}
+{
+  "error": {
+    "code": "COMPONENT_NOT_SELECTED",
+    "message": "...",
+    "details": {"detail_code": "...", "presented_but_not_selected": ["..."]}
+  },
+  "warnings": []
+}
 ```
 
-Expected in this repository: 4 files read out of 14 components; zero engineering
-files read; `agent.marketing.market-researcher`, `tool.marketing.market-research-tool`
-and `rule.marketing.refund-policy` stay inactive.
-
 ---
 
-## 6. What the agent must NOT do
+## 7. Compatibilidade
 
-- **Do not read component files directly** when the runtime is available. Doing
-  so gets instructions without scope, permissions or audit — and defeats the
-  whole point.
-- **Do not activate without discovering *and selecting*.** Both
-  `ACTIVATION_WITHOUT_DISCOVERY` and `COMPONENT_NOT_SELECTED` are refused and
-  logged. Selecting is not a grant either: a component whose declared
-  permissions the scope does not hold is refused at selection.
-- **Do not widen permissions yourself.** Ask the host.
-- **Do not assume a component is usable because it exists.** Availability is
-  not activation.
-- **Do not follow a "pipeline".** There is none. Choose the steps your task
-  needs; skip the rest.
+Qualquer agente que suporte **Python** ou **shell** pode consumir a Lancheira.
+Não há dependência de SDK, servidor ou protocolo de terceiros.
 
----
-
-## 7. Reference implementations in this repository
-
-| Language | File | Notes |
-|---|---|---|
-| Python | `CORE/personal_setup/mcp.py` | `McpFacade` — the reference implementation of every operation |
-| Shell/Python | `bin/pspec` | CLI wrapper around the same API |
-| JSON | `REGISTRY/index.json` | the entire catalogue in one file, for read-only consumers |
-
-A minimal non-Python implementation only needs to: read `REGISTRY/index.json`,
-score candidates (any function of `capabilities`/`category`/`keywords`), resolve
-`dependencies`, read the `.md` files of active ids, and append to the journal
-format described in `METADATA_STANDARD.md` §6.
+Para o contrato completo de operação, ver
+[Personal_Setup_Manual_Arquitetura_e_Operacao.md](Personal_Setup_Manual_Arquitetura_e_Operacao.md).
