@@ -73,7 +73,8 @@ oposto do objetivo.
 
 ## 3. Journal é local e não é transporte
 
-- Um arquivo JSONL por processo (`RUNTIME/journal.jsonl`) e um de segurança.
+- Um arquivo JSONL por processo (`.runtime/journal.jsonl`) e um de segurança
+  (`.runtime/security.log.jsonl`), gerados em execução e não versionados.
 - `fsync` a cada registro; sequência monotônica por processo.
 - Múltiplos processos podem intercalar linhas (a ordem global não é garantida
   entre processos; a ordem por processo é).
@@ -349,6 +350,12 @@ Documentado para que ninguém trate `--grant` como controle de acesso.
 ---
 
 ## 10. Resumo: imposto × dependente do host
+
+"Host" nesta tabela é o processo integrador (quem abre o runtime e decide a
+política), não uma infraestrutura externa. A Lancheira não exige sandbox,
+coleta de logs nem qualquer administração de ambiente — o que está fora do
+runtime está fora do escopo do produto (ADR-014), sem obrigação de ser
+construído.
 
 | Propriedade | Runtime impõe | Fora do runtime |
 |---|---|---|

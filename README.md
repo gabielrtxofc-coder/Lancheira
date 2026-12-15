@@ -159,7 +159,8 @@ Lancheira/
 │   └── …
 ├── bin/pspec                 → CLI de operação
 ├── bin/verify_phase1         → Portões de aceitação do escopo
-├── RUNTIME/                  → Estado executável (handlers de ferramentas)
+├── .runtime/                 → Gerado em execução: journal.jsonl e
+│                               security.log.jsonl (não versionado)
 └── TESTS/                    → Suíte automatizada sobre componentes de fixture
 ```
 

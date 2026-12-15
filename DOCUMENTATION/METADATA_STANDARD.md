@@ -201,7 +201,9 @@ Warnings (non-blocking):
 
 ## 7. Journal record format
 
-`RUNTIME/journal.jsonl` and `RUNTIME/security.log.jsonl` are append-only, one
+`.runtime/journal.jsonl` and `.runtime/security.log.jsonl` (generated at
+execution time under the repository's `.runtime/` directory, not versioned) are
+append-only, one
 JSON object per line:
 
 ```json

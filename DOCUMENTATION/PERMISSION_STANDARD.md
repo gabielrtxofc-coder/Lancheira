@@ -14,6 +14,14 @@ Permissões existem para responder uma única pergunta: *o que este processo
 executando este componente tem direito de tocar?* A resposta é decidida por
 quem criou o runtime (o host), não por quem envia a tarefa.
 
+> **O que é "host" aqui:** o processo integrador — quem chama `open_runtime`
+> (o próprio agente, ou o código que o acompanha). `HostPolicy` é o mecanismo
+> **interno** de autoridade da execução: ela existe para que o agente não
+> conceda permissões a si mesmo. Nada disso exige infraestrutura externa: a
+> Lancheira **não** pede sandbox de sistema operacional, isolamento externo,
+> coleta de logs, armazenamento remoto nem administração do ambiente que
+> executa o agente (ADR-014).
+
 Três consequências diretas:
 
 1. **Perfil é teto, não sugestão.** `profile="builder"` significa "no máximo o
@@ -52,7 +60,7 @@ violação impede o runtime de subir.
 | `operator` | `builder` + `web:search`, `data:read`, `shell:execute` | operação local completa |
 
 `operator` **não é o padrão em lugar nenhum**. O padrão da CLI é `default`; o de
-uma sessão sem política é `restrictive` (só `component:read`,
+um runtime sem política explícita é `restrictive` (só `component:read`,
 `component:activate`, `execution:manage`, `task:intent`). O host da CLI
 (`bin/pspec`) tem teto `builder` e um `grantable` **sem nenhum domínio
 sensível**: `--grant shell:execute` é recusado com `GRANT_NOT_AUTHORISED`.

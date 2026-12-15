@@ -183,7 +183,8 @@ Lancheira/
 │   └── util.py                → safe_relpath, path_is_contained
 ├── bin/pspec                  → CLI
 ├── bin/verify_phase1          → Portões de aceitação
-├── RUNTIME/                   → Estado executável (handlers registrados)
+├── .runtime/                  → Gerado em execução: journal.jsonl e
+│                                security.log.jsonl (não versionado)
 ├── TESTS/                     → Suíte automatizada
 └── DOCUMENTATION/
     ├── AGENT_CONTRACT.md      → Contrato de integração
@@ -387,11 +388,14 @@ discover → select → activate → (read/call_tool...)* → close
 
 ## 7. Auditoria
 
-O runtime escreve três registros locais em `RUNTIME/`:
+O runtime escreve **dois** registros locais, gerados durante a execução no
+diretório `.runtime/` (criado sob demanda, não versionado):
 
-1. `journal.jsonl` — eventos de execução (discover, select, activate, read, close).
+1. `journal.jsonl` — eventos de execução (discover, select, activate, read, close);
 2. `security.log.jsonl` — recusas e violações (`security.denied`).
-3. `stderr` — warnings (`Warning: Component X is deprecated`).
+
+Warnings (ex.: `Warning: Component X is deprecated`) seguem para `stderr`, sem
+arquivo próprio.
 
 Cada registro tem `seq` (monotônico por processo), `ts` (UTC ISO), `event` e
 código de recusa. Segredos são redigidos (`redacted:***`). O journal local é

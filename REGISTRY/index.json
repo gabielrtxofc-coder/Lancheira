@@ -2,7 +2,7 @@
   "registry_format": 1,
   "spec_version": "1.0.0",
   "runtime_version": "0.1.0",
-  "generated_at": "2026-12-15T00:17:27.911Z",
+  "generated_at": "2026-12-15T02:05:51.226Z",
   "components": [
     {
       "spec_version": "1.0.0",
@@ -348,7 +348,7 @@
       "entrypoints": {},
       "path": "AGENTS/security/hacker.md",
       "metadata_hash": "38004b31521728629bce96a6c8b55f1ddfa6a87b76779a2f97f98b4807675569",
-      "file_sha256": "669719e1357ded15aaf09fffdb157ba96dbf920a1214ac9a6dd3eea266c49893",
+      "file_sha256": "fcaa99a12c7b668ad705657ed24378e24d7f7b15a0a8c1da0e966bfa4b356047",
       "source": "repository"
     }
   ],
@@ -375,6 +375,6 @@
     "errors": [],
     "warnings": [],
     "duplicates": [],
-    "fingerprint": "73e2dfce59b16e059567aea2b56fcf08a24c66f426b05854295052aa14f7f6f5"
+    "fingerprint": "1217198f7f9968fcb7d299b20a2a89ac4896dc31aa056280c50c7a5dab34a187"
   }
 }
